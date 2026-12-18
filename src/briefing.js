@@ -237,6 +237,8 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
         log(`Gemini failed (attempt ${attemptNum}): ${err.message}. Trying ${label} in ${next.delay / 1000}s...`);
       } else {
         log(`Gemini failed (attempt ${attemptNum}): ${err.message}. Skipping run.`);
+        await sendTelegram(`⚠️ exec-news: Gemini failed all ${attempts.length} attempts at ${new Date().toISOString()} — brief skipped (${String(err.message).slice(0, 200)}). Tweets will be covered next run.`)
+          .catch(e => log(`Health alert failed: ${e.message}`));
         return;
       }
     }

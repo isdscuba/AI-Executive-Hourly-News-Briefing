@@ -271,7 +271,9 @@ describe('runBriefingPipeline — Gemini retry', () => {
     const p = runBriefingPipeline();
     await jest.runAllTimersAsync();
     await p;
-    expect(sendTelegram).not.toHaveBeenCalled();
+    // Only a health alert is sent — never a brief
+    expect(sendTelegram).toHaveBeenCalledTimes(1);
+    expect(sendTelegram.mock.calls[0][0]).toMatch(/Gemini failed all/);
     expect(saveState).not.toHaveBeenCalled();
   });
 });
