@@ -1,6 +1,7 @@
 'use strict';
 
 const { fetchAllTweets, formatSinceTimestamp, buildQuery } = require('../../src/twitter');
+const config = require('../../src/config');
 
 // Mock config to control batch accounts and keys
 jest.mock('../../src/config', () => ({
@@ -78,6 +79,20 @@ describe('buildQuery', () => {
 describe('fetchAllTweets', () => {
   beforeEach(() => {
     fetchMock.resetMocks();
+    config.twitter.retryDelaysMs = [0]; // no retries/backoff unless a test opts in
+  });
+  afterEach(() => { delete config.twitter.retryDelaysMs; });
+
+  it('retries a transient 503 and succeeds', async () => {
+    config.twitter.retryDelaysMs = [0, 0];
+    fetchMock.mockResponses(
+      [JSON.stringify({ error: 'unavailable' }), { status: 503 }],
+      [JSON.stringify({ tweets: [{ id: '9' }] }), { status: 200 }],
+    );
+    fetchMock.mockResponse(JSON.stringify({ tweets: [] }));
+    const result = await fetchAllTweets();
+    const all = [result.tweets1, result.tweets2, result.tweets3, result.tweets4, result.tweets5].flat();
+    expect(all).toContainEqual({ id: '9' });
   });
 
   it('returns the tweets1..tweets5 shape', async () => {

@@ -27,7 +27,7 @@ function buildQuery(accounts, sinceTimestamp) {
 /**
  * Fetches tweets for a single batch. Returns data.tweets array or [] on any error.
  */
-async function fetchBatch(accounts, sinceTimestamp) {
+async function fetchBatchOnce(accounts, sinceTimestamp) {
   const query = buildQuery(accounts, sinceTimestamp);
   const url = new URL(config.twitter.apiBase);
   url.searchParams.set('queryType', 'Latest');
@@ -48,7 +48,7 @@ async function fetchBatch(accounts, sinceTimestamp) {
 
     if (!response.ok) {
       console.error(`[twitter] Batch fetch failed: HTTP ${response.status}`);
-      return [];
+      return response.status >= 500 || response.status === 429 ? null : [];
     }
 
     const json = await response.json();
@@ -65,8 +65,21 @@ async function fetchBatch(accounts, sinceTimestamp) {
     } else {
       console.error('[twitter] Batch fetch error:', err.message);
     }
-    return [];
+    return null; // transient (timeout/network) — caller may retry
   }
+}
+
+/**
+ * Retries transient failures (5xx, 429, timeouts, network errors) with backoff.
+ * A 503 outage at 5pm ET on 2026-12-18 skipped a brief because there was no retry.
+ */
+async function fetchBatch(accounts, sinceTimestamp, delays = config.twitter.retryDelaysMs || [0, 5_000, 15_000, 45_000]) {
+  for (const d of delays) {
+    if (d) await new Promise(r => setTimeout(r, d));
+    const result = await fetchBatchOnce(accounts, sinceTimestamp);
+    if (result !== null) return result;
+  }
+  return [];
 }
 
 /**
