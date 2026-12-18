@@ -325,3 +325,24 @@ describe('capBrief', () => {
     expect(out).toBe('First story is complete here.');
   });
 });
+
+describe('runBriefingPipeline — zero-tweet alert names the cause', () => {
+  const { getFetchErrors } = require('../../src/twitter');
+  const EMPTY = { tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] };
+  beforeEach(() => { setupHappyPath(); fetchAllTweets.mockResolvedValue(EMPTY); });
+
+  it('says provider 503 when the Twitter API returned 5xx', async () => {
+    getFetchErrors.mockReturnValue(['HTTP 503', 'HTTP 503', 'HTTP 503']);
+    await runBriefingPipeline();
+    const msg = sendTelegram.mock.calls[0][0];
+    expect(msg).toMatch(/twitterapi\.io\) provider error/);
+    expect(msg).toContain('HTTP 503 (3x)');
+    expect(generateBrief).not.toHaveBeenCalled();
+  });
+
+  it('falls back to generic message when no errors were recorded', async () => {
+    getFetchErrors.mockReturnValue([]);
+    await runBriefingPipeline();
+    expect(sendTelegram.mock.calls[0][0]).toMatch(/returned 0 tweets/);
+  });
+});

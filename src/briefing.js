@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const { fetchAllTweets } = require('./twitter');
+const { fetchAllTweets, getFetchErrors } = require('./twitter');
 const { stripAllBatches } = require('./transform');
 const { getState, saveState } = require('./state');
 const { generateBrief } = require('./gemini');
@@ -143,6 +143,21 @@ function recordSentBrief(text, messageId) {
  * @param {boolean} opts.isOpeningBrief - If true, fetch and filter from midnight ET
  *   instead of the last run timestamp. Used for the 6 AM weekday and 7 AM weekend briefs.
  */
+/**
+ * Human-readable cause when all Twitter batches came back empty, e.g.
+ * "Twitter API (twitterapi.io) provider error: HTTP 503 (10x)". Falls back to
+ * the generic message if there were no recorded errors (API really returned nothing).
+ */
+function describeFetchFailure() {
+  const errs = (typeof getFetchErrors === 'function' && getFetchErrors()) || [];
+  if (!errs.length) return 'Twitter API returned 0 tweets across all batches';
+  const counts = {};
+  for (const e of errs) counts[e] = (counts[e] || 0) + 1;
+  const parts = Object.entries(counts).map(([k, n]) => `${k} (${n}x)`).join(', ');
+  const is5xx = errs.some(e => /^HTTP 5\d\d/.test(e));
+  return `Twitter API (twitterapi.io) ${is5xx ? 'provider error — server down/unavailable' : 'request failed'}: ${parts}`;
+}
+
 async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
   log(`Starting briefing pipeline${isOpeningBrief ? ' [OPENING BRIEF — midnight window]' : ''}`);
 
@@ -178,7 +193,8 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
   log(`Batch 1: ${rawCounts[0]} | Batch 2: ${rawCounts[1]} | Batch 3: ${rawCounts[2]} | Batch 4: ${rawCounts[3]} | Batch 5: ${rawCounts[4]} | Total: ${rawTotal} tweets`);
 
   if (rawTotal === 0) {
-    await sendTelegram(`⚠️ exec-news: Twitter API returned 0 tweets across all batches at ${new Date().toISOString()} — pipeline skipped`).catch(e => log(`Health alert failed: ${e.message}`));
+    const reason = describeFetchFailure();
+    await sendTelegram(`⚠️ exec-news: ${reason} at ${new Date().toISOString()} — brief skipped; next run will cover the gap`).catch(e => log(`Health alert failed: ${e.message}`));
     log('Zero raw tweets from API — skipping');
     return;
   }

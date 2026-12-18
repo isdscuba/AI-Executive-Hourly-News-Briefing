@@ -27,6 +27,11 @@ function buildQuery(accounts, sinceTimestamp) {
 /**
  * Fetches tweets for a single batch. Returns data.tweets array or [] on any error.
  */
+// Failure reasons from the most recent fetchAllTweets() call (e.g. "HTTP 503"),
+// so the pipeline can say WHY it got nothing instead of a generic message.
+let fetchErrors = [];
+function getFetchErrors() { return fetchErrors.slice(); }
+
 async function fetchBatchOnce(accounts, sinceTimestamp) {
   const query = buildQuery(accounts, sinceTimestamp);
   const url = new URL(config.twitter.apiBase);
@@ -48,6 +53,7 @@ async function fetchBatchOnce(accounts, sinceTimestamp) {
 
     if (!response.ok) {
       console.error(`[twitter] Batch fetch failed: HTTP ${response.status}`);
+      fetchErrors.push(`HTTP ${response.status}`);
       return response.status >= 500 || response.status === 429 ? null : [];
     }
 
@@ -62,8 +68,10 @@ async function fetchBatchOnce(accounts, sinceTimestamp) {
     clearTimeout(timeoutId);
     if (err.name === 'AbortError') {
       console.error('[twitter] Batch timed out after 300s');
+      fetchErrors.push('timeout');
     } else {
       console.error('[twitter] Batch fetch error:', err.message);
+      fetchErrors.push(`network error (${err.message})`);
     }
     return null; // transient (timeout/network) — caller may retry
   }
@@ -91,6 +99,7 @@ async function fetchBatch(accounts, sinceTimestamp, delays = config.twitter.retr
  *   Defaults to 1 hour ago. Pass midnight ET ISO string for opening briefs.
  */
 async function fetchAllTweets(sinceIso = null) {
+  fetchErrors = [];
   const since = sinceIso ? new Date(sinceIso) : new Date(Date.now() - 3_600_000);
   const sinceTimestamp = formatSinceTimestamp(since);
 
@@ -101,4 +110,4 @@ async function fetchAllTweets(sinceIso = null) {
   return { tweets1, tweets2, tweets3, tweets4, tweets5 };
 }
 
-module.exports = { fetchAllTweets, formatSinceTimestamp, buildQuery };
+module.exports = { fetchAllTweets, getFetchErrors, formatSinceTimestamp, buildQuery };
