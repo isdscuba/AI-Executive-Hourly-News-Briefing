@@ -24,7 +24,7 @@ const config = {
   // Primary news sources: free, no API keys (see src/newsFeeds.js)
   newsFeeds: {
     timeoutMs: 20_000,
-    maxPerSource: 40, // newest items kept per source per run
+    maxPerSource: 100, // newest items kept per source per run; high enough for a full night of Reuters
     sources: [
       // Accounts from the Twitter batches that also publish elsewhere
       { type: 'rss', author: 'FinancialJuice', source: 'https://www.financialjuice.com/feed.ashx?xy=rss' },
@@ -64,7 +64,9 @@ const config = {
   gemini: {
     apiKey: process.env.GEMINI_API_KEY,
     model: process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite',
-    reviewModel: 'gemini-2.5-flash', // judges repeats and soft news
+    shortlistAbove: 100, // runs with more items than this (e.g. overnight) are scored and cut down first
+    shortlistSize: 60,
+    reviewModel: 'gemini-2.5-flash', // scores busy runs, writes them, and reviews every brief
   },
 
   telegram: {

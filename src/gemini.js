@@ -224,7 +224,7 @@ ${bulletList}
  * @returns {string} Verified brief text
  */
 async function generateBrief(strippedBatches, { modelOverride, recentBriefs = [] } = {}) {
-  const allTweets = [
+  let allTweets = [
     ...strippedBatches.tweets1,
     ...strippedBatches.tweets2,
     ...strippedBatches.tweets3,
@@ -239,9 +239,13 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
   // verifyCitations (index lookup) so [Tx] tags line up with the same order.
   allTweets.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
+  const busyRun = allTweets.length > config.gemini.shortlistAbove;
+  if (busyRun) allTweets = await shortlistTweets(allTweets);
+
   const prompt = buildPrompt({ allTweets, currentUtcDatetime: new Date().toISOString(), recentBriefs });
 
-  const resolvedModel = modelOverride || config.gemini.model;
+  // The lite model's formatting and length drift on long briefs, so busy runs use the stronger one
+  const resolvedModel = modelOverride || (busyRun ? config.gemini.reviewModel : config.gemini.model);
   // Hard cap on generation length. Target output is 2,800-3,400 chars (~700-850
   // tokens) plus citation tags; 1536 tokens (~6,000 chars) leaves comfortable
   // headroom while still hard-stopping the repetition-loop failure mode seen
@@ -253,9 +257,70 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
   const model = getGenAI().getGenerativeModel({ model: resolvedModel, generationConfig });
 
   const result = await model.generateContent(prompt);
-  const verified = verifyCitations(result.response.text(), allTweets);
+  const rawText = result.response.text();
+  if (!rawText.trim()) {
+    // e.g. Gemini's content filter. Throw so the caller retries: an empty brief
+    // would otherwise look like "no news" and every item would be marked as seen.
+    const response = result.response;
+    const reason = response.promptFeedback?.blockReason || response.candidates?.[0]?.finishReason || 'unknown reason';
+    throw new Error(`Gemini returned no text (${reason})`);
+  }
+  const verified = verifyCitations(rawText, allTweets);
   const deduped = dropRepeatedKeyHeader(dedupeAgainstRecentBriefs(verified, recentBriefs));
   return reviewBrief(deduped);
+}
+
+/**
+ * Busy runs (a whole night of news) have more items than the writer reliably
+ * reads: it skips major stories at random. So first score every item 0-5, then
+ * pass on only the best, flagging the 5s as must-cover. Keeps the input order.
+ * If scoring fails, the writer gets the full list as before.
+ */
+async function shortlistTweets(allTweets) {
+  const prompt = `You are the news desk editor for a C-suite intelligence brief. Score EVERY numbered item for importance and return JSON only.
+
+5 = top story the brief must carry: war or major military action, mass-casualty event or major natural disaster, central bank decision or major market shock, sabotage (including of cables, pipelines or power grids) or terrorism, a major government decision affecting other countries or markets.
+4 = important geopolitical, security, economic, energy, policy or major business news.
+3 = relevant but secondary.
+1-2 = minor, local, or background and analysis with no new event.
+0 = sport, celebrity, culture, lifestyle, opinion, advice, promotion.
+Use 5 sparingly: about 10 separate stories at most. Judge by importance, not by how recent the item is. Score repeats of a story the same.
+
+Return exactly: {"scores":[[1,3],[2,0]]} as [item number, score], one pair for each of the ${allTweets.length} items, in order.
+
+ITEMS:
+${allTweets.map((t, i) => `${i + 1}. ${t.text.slice(0, 280)}`).join('\n')}`;
+
+  try {
+    const model = getGenAI().getGenerativeModel({
+      model: config.gemini.reviewModel,
+      generationConfig: {
+        temperature: 0,
+        responseMimeType: 'application/json',
+        maxOutputTokens: 16384,
+        thinkingConfig: { thinkingBudget: 0 },
+      },
+    });
+    const result = await model.generateContent(prompt);
+    // Read the pairs directly: one slip in a long reply would fail JSON.parse
+    const pairs = result.response.text().matchAll(/\[\s*(\d+)\s*,\s*([0-5])\s*\]/g);
+    const scores = new Map([...pairs].map(([, n, score]) => [Number(n), Number(score)]));
+    if (scores.size < allTweets.length * 0.9) throw new Error(`only ${scores.size} of ${allTweets.length} items scored`);
+
+    const scored = allTweets.map((tweet, i) => ({ tweet, i, score: scores.get(i + 1) ?? 3 }));
+    const best = scored
+      .filter(s => s.score >= 2)
+      .sort((a, b) => b.score - a.score || a.i - b.i)
+      .slice(0, config.gemini.shortlistSize)
+      .sort((a, b) => a.i - b.i);
+    if (best.length === 0) throw new Error('no items scored as news');
+    const top = best.filter(s => s.score >= 5).length;
+    console.log(`[${new Date().toISOString()}] Shortlist: ${allTweets.length} items → ${best.length} (${top} top-story items)`);
+    return best.map(s => (s.score >= 5 ? { ...s.tweet, topStory: true } : s.tweet));
+  } catch (err) {
+    console.error(`[gemini] Shortlist skipped, using all items: ${err.message}`);
+    return allTweets;
+  }
 }
 
 /** The model sometimes writes its whole brief twice; dedup removes the second copy's stories but leaves its heading. */
@@ -394,19 +459,27 @@ function buildPrompt({ allTweets, currentUtcDatetime, recentBriefs = [] }) {
   const numberedTweets = allTweets
     .map((t, i) => {
       const author = (typeof t.author === 'object' ? t.author?.userName : t.author) || 'unknown';
-      return `[T${i + 1}] @${author} [${t.createdAt}]: ${t.text}`;
+      return `[T${i + 1}]${t.topStory ? ' [TOP STORY]' : ''} @${author} [${t.createdAt}]: ${t.text}`;
     })
     .join('\n\n');
 
   const deduplicationSection = buildDeduplicationSection(recentBriefs);
+  const topStoryRule = allTweets.some(t => t.topStory)
+    ? 'TOP STORIES: Tweets marked [TOP STORY] were picked by the news desk. Every distinct story among them MUST appear in the brief, once, unless it is on the STORY EXCLUSION LIST. Write these first, then fill the rest. Never print the [TOP STORY] marker.\n\n'
+    : '';
+
+  const topStoryChecklist = topStoryRule
+    ? `\n\nFINAL CHECK — the brief must cover each of these top stories (merge tweets about the same event; skip any on the STORY EXCLUSION LIST):\n${allTweets
+      .map((t, i) => (t.topStory ? `- [T${i + 1}] ${t.text.slice(0, 120)}` : null)).filter(Boolean).join('\n')}`
+    : '';
 
   return `You are an Executive Intelligence Analyst producing a real-time situational awareness briefing for C-suite leadership.
 
 MISSION: Analyse ONLY the tweet dataset below. No outside information. No knowledge from training data.
 
-${deduplicationSection}TIME FILTER: Process ONLY tweets timestamped within the past 2 hours of ${currentUtcDatetime} (UTC). Silently discard all older tweets before doing anything else.
+${deduplicationSection}TIME WINDOW: The time now is ${currentUtcDatetime} (UTC). Every tweet below is new since the last brief, which may cover a whole night. Judge tweets by importance, not age: never discard one for being several hours old. When tweets on the same story conflict, use the latest.
 
-🔒 INTELLIGENCE RULES
+${topStoryRule}🔒 INTELLIGENCE RULES
 
 Grounding: Every fact must come directly from tweet text. No extrapolation. No hallucination. NEVER include a specific number — price, percentage, statistic, or figure — unless that exact number appears verbatim in a tweet. SPECIFICALLY FORBIDDEN: commodity settlement prices ("Brent Crude at $X.XX per barrel", "WTI at $X.XX") — these synthetic summaries are never in the tweet dataset. Tweets below are listed most-recent-first; when multiple tweets report different values for the same metric (e.g. a commodity price), use only the value from the most recently timestamped one.
 
@@ -458,11 +531,12 @@ NO DUPLICATION: Every story appears exactly once in the entire output.
 NO MARKDOWN: No bold, no italics, no headers with #. Plain text and emoji symbols only.
 
 TWEET DATA (${allTweets.length} tweets, numbered for citation):
-${numberedTweets}`;
+${numberedTweets}${topStoryChecklist}`;
 }
 
 module.exports = {
   generateBrief,
+  shortlistTweets,
   reviewBrief,
   buildPrompt,
   buildDeduplicationSection,

@@ -396,7 +396,67 @@ describe('reviewBrief', () => {
     expect(out.match(/KEY INTELLIGENCE/g)).toHaveLength(1);
   });
 
+  it('does not tell the model to discard older (overnight) items', () => {
+    const prompt = buildPrompt({ allTweets: [], currentUtcDatetime: 'now' });
+    expect(prompt).not.toMatch(/past 2 hours/i);
+    expect(prompt).toContain('never discard one for being several hours old');
+  });
+
   it('tells the main prompt to skip soft news', () => {
     expect(buildPrompt({ allTweets: [], currentUtcDatetime: 'now' })).toContain('- SOFT NEWS:');
+  });
+});
+
+describe('shortlistTweets (busy runs)', () => {
+  const config = require('../../src/config');
+  const { shortlistTweets, buildPrompt, generateBrief } = require('../../src/gemini');
+  const tweets = ['quake', 'cup final', 'rate hike', 'local fair'].map(text => ({ text, author: 'a', createdAt: '2026-12-19T06:00:00Z' }));
+  const reply = text => mockGenerateContent.mockResolvedValueOnce({ response: { text: () => text } });
+  const saved = { ...config.gemini };
+
+  beforeEach(() => {
+    mockGenerateContent.mockReset();
+    Object.assign(config.gemini, { shortlistAbove: 3, shortlistSize: 2, reviewModel: 'gemini-2.5-flash' });
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => { Object.assign(config.gemini, saved); jest.restoreAllMocks(); });
+
+  it('keeps the highest-scored items in order, flags top stories, and tolerates broken JSON', async () => {
+    reply('{"scores":[[1,5],[2,0] [3,4],[4,2]');
+    const out = await shortlistTweets(tweets);
+    expect(out.map(t => t.text)).toEqual(['quake', 'rate hike']);
+    expect(out.map(t => !!t.topStory)).toEqual([true, false]);
+  });
+
+  it('falls back to every item when scoring fails or is incomplete', async () => {
+    mockGenerateContent.mockRejectedValueOnce(new Error('503'));
+    expect(await shortlistTweets(tweets)).toBe(tweets);
+    reply('{"scores":[[1,5]]}');
+    expect(await shortlistTweets(tweets)).toBe(tweets);
+  });
+
+  it('only mentions top stories in the prompt when there are some', () => {
+    expect(buildPrompt({ allTweets: tweets, currentUtcDatetime: 'now' })).not.toContain('TOP STOR');
+    const prompt = buildPrompt({ allTweets: [{ ...tweets[0], topStory: true }], currentUtcDatetime: 'now' });
+    expect(prompt).toContain('[T1] [TOP STORY] @a');
+    expect(prompt).toContain('- [T1] quake');
+  });
+
+  it('never makes more than three model calls, and skips scoring on normal runs', async () => {
+    const empty = { tweets2: [], tweets3: [], tweets4: [], tweets5: [] };
+    mockGenerateContent.mockImplementation(async p => ({ response: { text: () => (p.includes('news desk editor')
+      ? '[[1,5],[2,5],[3,5],[4,5]]'
+      : 'KEY INTELLIGENCE:\n🛡️ SECURITY\n* Quake rate hike. [T1]\n* Local fair news. [T2]') } }));
+    await generateBrief({ tweets1: [...tweets], ...empty });
+    expect(mockGenerateContent.mock.calls.length).toBeLessThanOrEqual(3);
+    mockGenerateContent.mockClear();
+    await generateBrief({ tweets1: tweets.slice(0, 2), ...empty });
+    expect(mockGenerateContent.mock.calls.some(([p]) => p.includes('news desk editor'))).toBe(false);
+  });
+
+  it('throws on a blocked reply, so the run is retried instead of marking the news as seen', async () => {
+    mockGenerateContent.mockResolvedValueOnce({ response: { text: () => '', candidates: [{ finishReason: 'PROHIBITED_CONTENT' }] } });
+    await expect(generateBrief({ tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] })).rejects.toThrow('PROHIBITED_CONTENT');
   });
 });
