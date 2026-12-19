@@ -35,8 +35,6 @@ const config = {
       { type: 'bluesky', author: 'WSJ', source: 'wsj.com' },
       { type: 'bluesky', author: 'RonFilipkowski', source: 'ronfilipkowski.bsky.social' },
       { type: 'bluesky', author: 'Tendar', source: 'tendar.bsky.social' },
-      { type: 'bluesky', author: 'bellingcat', source: 'bellingcat.com' },
-      { type: 'bluesky', author: 'WarSpotting', source: 'warspotting.bsky.social' },
       // Unofficial mirror of @sentdefender's tweets; may lag or stop
       { type: 'bluesky', author: 'sentdefender', source: 'sentdefenderx.bsky.social' },
       { type: 'telegram', author: 'Osint613', source: 'Osint613' },
