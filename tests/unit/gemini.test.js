@@ -349,7 +349,7 @@ describe('reworded duplicates and empty URGENT header (2026-10-20 review)', () =
   });
 });
 
-describe('reviewBrief (backup feeds)', () => {
+describe('reviewBrief', () => {
   const { reviewBrief, buildPrompt, generateBrief } = require('../../src/gemini');
   const BRIEF = [
     '🚨 URGENT DEVELOPMENTS:', '', '🚨 Ships hit by drones off Romania.', '',
@@ -396,12 +396,7 @@ describe('reviewBrief (backup feeds)', () => {
     expect(out.match(/KEY INTELLIGENCE/g)).toHaveLength(1);
   });
 
-  it('only runs, and only adds the soft-news rule, for backup briefs', async () => {
-    const args = { allTweets: [], currentUtcDatetime: 'now' };
-    expect(buildPrompt(args)).not.toContain('SOFT NEWS');
-    expect(buildPrompt({ ...args, backup: true })).toContain('SOFT NEWS');
-    mockGenerateContent.mockResolvedValue({ response: { text: () => '' } });
-    await generateBrief({ tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] });
-    expect(mockGenerateContent).toHaveBeenCalledTimes(1);
+  it('tells the main prompt to skip soft news', () => {
+    expect(buildPrompt({ allTweets: [], currentUtcDatetime: 'now' })).toContain('- SOFT NEWS:');
   });
 });

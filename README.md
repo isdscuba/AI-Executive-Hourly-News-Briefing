@@ -1,6 +1,6 @@
 # AI Executive Briefing
 
-Runs on your Mac. Every hour, it pulls tweets from 40+ curated accounts across 5 parallel batches, strips the payloads to bare essentials, sends them to Gemini, and delivers a concise intelligence brief to Telegram.
+Runs on your Mac. Every 2 hours (7am–11pm ET), it pulls news from about 25 free sources (Bluesky, RSS and public Telegram channels), removes duplicates, sends them to Gemini, and delivers a concise intelligence brief to Telegram.
 
 No cloud required. No subscriptions. Costs about $0.48/month in API calls.
 
@@ -16,9 +16,13 @@ The service tracks 40 accounts across 5 batches, all fetched in parallel:
 | Middle East | EretzIsrael, gaza_report, Israel_Alma_org, IsraelRadar_com, rawsalerts, DanWilliams, Tendar, FinancialJuice, AvivaKlompas, BBCBreaking |
 | Major Outlets | CNNBrk, Reuters, AP, WSJbreakingnews, AJEnglish |
 
-### Changing the accounts
+### Changing the sources
 
-Edit `src/config.js`. The `batches` array holds 5 sub-arrays — one per parallel request. Each account is a Twitter username string (no `@`).
+Edit `newsFeeds.sources` in `src/config.js`. Each entry has a `type` (`bluesky`, `rss` or `telegram`), an `author` label and a `source` (Bluesky handle, feed URL or channel name).
+
+### Adding Twitter
+
+Twitter is off by default. Set `TWITTER_ENABLED=true` and `TWITTER_API_KEY` in `.env`, then restart; tweets are added to the news feeds. The accounts are in `src/config.js`: the `batches` array holds 5 sub-arrays — one per parallel request. Each account is a Twitter username string (no `@`).
 
 ```js
 batches: [
@@ -32,8 +36,8 @@ Keep batches balanced — the service waits for all 5 to finish before generatin
 
 ## Tech
 
-- **Twitter data**: [TwitterAPIs](https://www.twitterapis.com) — a third-party Twitter API provider, not the official Twitter API. Cheaper and less restrictive for read-only use.
-- **Backup sources**: if any Twitter batch fails, free Bluesky, RSS and Telegram feeds (`backupFeeds` in `src/config.js`) fill in. Same filters and dedup; the brief is headed `[BACKUP FEED]`
+- **News sources**: free Bluesky, RSS and Telegram feeds; no API keys (`src/newsFeeds.js`)
+- **Twitter data** (optional, off by default): [TwitterAPIs](https://www.twitterapis.com) — a third-party Twitter API provider, not the official Twitter API. Cheaper and less restrictive for read-only use.
 - **AI summarization**: Gemini 2.5 Flash-Lite (`thinkingBudget=0` — fast, no extended reasoning)
 - **Delivery**: Telegram Bot API
 - **Scheduler**: `node-cron` running on the local machine
@@ -44,7 +48,7 @@ Keep batches balanced — the service waits for all 5 to finish before generatin
 ### 1. Prerequisites
 
 - Node.js 18+ on your Mac
-- A TwitterAPIs (twitterapis.com) account and API key
+- Optional: a TwitterAPIs (twitterapis.com) account and API key
 - A Gemini API key (Google AI Studio — free tier works)
 - A Telegram bot token and your chat ID
 
@@ -135,11 +139,11 @@ launchctl load ~/Library/LaunchAgents/com.exec-briefing.plist
 
 ```
 node-cron (schedule check)
-  → 5x TwitterAPIs searches (parallel, paginated, since last run)
-  → strip to {text, createdAt, author}  ←  ~95% token reduction
+  → fetch all news feeds in parallel (plus Twitter, if enabled)
   → load data/state.json (last 3 briefs + tweet sets, for dedup)
   → filter: timestamp filter → tweet-text dedup against last 3 runs
   → Gemini 2.5 Flash-Lite (story exclusion list: last 3 briefs)
+  → Gemini 2.5 Flash review: drops repeats and soft news
   → Telegram sendMessage
   → save to data/state.json (rolling history, max 3 entries each)
 ```

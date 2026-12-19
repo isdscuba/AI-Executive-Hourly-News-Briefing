@@ -17,10 +17,12 @@ All notable changes to this project will be documented here.
 ## [Unreleased]
 
 ### Added
-- Free backup feeds (Bluesky, RSS, Telegram) used only when the Twitter fetch fails; briefs are headed `[BACKUP FEED]` and Twitter errors go to the log instead of Telegram
-- Backup briefs get a delete-only AI review that removes reworded repeats and soft news
+- Free news feeds (Bluesky, RSS, Telegram) are now the primary source, including Bloomberg, CNBC, SCMP, Kyiv Independent, Jerusalem Post and Mannie Fabian
+- Every brief gets a delete-only AI review that removes reworded repeats and soft news
 
 ### Changed
+- Twitter is off unless `TWITTER_ENABLED=true`; when on, tweets are added to the news feeds and errors go to the log only
+- Briefs are headed `INTEL BRIEF`
 - Tweet source switched from twitterapi.io (permanently shut down 2026-12-19) to TwitterAPIs (twitterapis.com)
 
 ### Fixed

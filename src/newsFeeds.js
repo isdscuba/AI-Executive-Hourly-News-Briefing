@@ -3,9 +3,9 @@
 const config = require('./config');
 
 /**
- * Free backup sources (Bluesky, RSS, public Telegram channels), used only when
- * the Twitter fetch fails. Items come back in the same shape stripTweets()
- * produces, so filtering, dedup, citations and state treat them as tweets.
+ * The primary news sources: Bluesky, RSS and public Telegram channels, all free.
+ * Items come back in the same shape stripTweets() produces, so filtering, dedup,
+ * citations and state treat them like tweets.
  */
 
 const BLUESKY_API = 'https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed';
@@ -84,7 +84,7 @@ async function fetchSource({ type, author, source }) {
   }[type];
   const response = await fetch(url, {
     headers: { 'User-Agent': 'Mozilla/5.0' },
-    signal: AbortSignal.timeout(config.backupFeeds.timeoutMs),
+    signal: AbortSignal.timeout(config.newsFeeds.timeoutMs),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   if (type === 'bluesky') return parseBluesky(await response.json(), author);
@@ -93,12 +93,12 @@ async function fetchSource({ type, author, source }) {
 }
 
 /**
- * Fetches every backup source in parallel and returns items newer than
+ * Fetches every news source in parallel and returns items newer than
  * sinceIso. A source that fails is logged and skipped.
  */
-async function fetchBackupFeeds(sinceIso) {
+async function fetchNewsFeeds(sinceIso) {
   const since = new Date(sinceIso);
-  const { sources, maxPerSource } = config.backupFeeds;
+  const { sources, maxPerSource } = config.newsFeeds;
 
   const results = await Promise.all(sources.map(async src => {
     try {
@@ -107,13 +107,13 @@ async function fetchBackupFeeds(sinceIso) {
         .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
       return { src, items: fresh.slice(0, maxPerSource) };
     } catch (err) {
-      console.error(`[backup] ${src.author} (${src.type}) failed: ${err.message}`);
+      console.error(`[feeds] ${src.author} (${src.type}) failed: ${err.message}`);
       return { src, items: [] };
     }
   }));
 
-  console.log(`[${new Date().toISOString()}] Backup feeds: ${results.map(r => `${r.src.author} ${r.items.length}`).join(' | ')}`);
+  console.log(`[${new Date().toISOString()}] News feeds: ${results.map(r => `${r.src.author} ${r.items.length}`).join(' | ')}`);
   return results.flatMap(r => r.items);
 }
 
-module.exports = { fetchBackupFeeds, parseRss, parseBluesky, parseTelegram, toPlainText };
+module.exports = { fetchNewsFeeds, parseRss, parseBluesky, parseTelegram, toPlainText };

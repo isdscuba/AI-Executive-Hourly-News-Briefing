@@ -221,11 +221,9 @@ ${bulletList}
  * @param {Object} strippedBatches - { tweets1..5 }
  * @param {string[]} [opts.recentBriefs] - up to config.history.maxEntries previous
  *   brief texts (newest first), used to suppress already-reported stories
- * @param {boolean} [opts.backup] - true when backup news feeds are in the mix: adds a
- *   stricter hard-news rule and the reviewBrief() pass
  * @returns {string} Verified brief text
  */
-async function generateBrief(strippedBatches, { modelOverride, recentBriefs = [], backup = false } = {}) {
+async function generateBrief(strippedBatches, { modelOverride, recentBriefs = [] } = {}) {
   const allTweets = [
     ...strippedBatches.tweets1,
     ...strippedBatches.tweets2,
@@ -241,7 +239,7 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
   // verifyCitations (index lookup) so [Tx] tags line up with the same order.
   allTweets.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
-  const prompt = buildPrompt({ allTweets, currentUtcDatetime: new Date().toISOString(), recentBriefs, backup });
+  const prompt = buildPrompt({ allTweets, currentUtcDatetime: new Date().toISOString(), recentBriefs });
 
   const resolvedModel = modelOverride || config.gemini.model;
   // Hard cap on generation length. Target output is 2,800-3,400 chars (~700-850
@@ -257,7 +255,7 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
   const result = await model.generateContent(prompt);
   const verified = verifyCitations(result.response.text(), allTweets);
   const deduped = dropRepeatedKeyHeader(dedupeAgainstRecentBriefs(verified, recentBriefs));
-  return backup ? reviewBrief(deduped) : deduped;
+  return reviewBrief(deduped);
 }
 
 /** The model sometimes writes its whole brief twice; dedup removes the second copy's stories but leaves its heading. */
@@ -277,7 +275,7 @@ const isStoryLine = line => {
 };
 
 /**
- * Second model pass for backup-feed briefs. News outlets word the same event so
+ * Second model pass. News outlets word the same event so
  * differently that word-overlap dedup can't match them, so ask the model which
  * bullets repeat an event and which are soft news. It only returns bullet
  * numbers, so it can delete lines but never change or add a fact. Any failure
@@ -392,7 +390,7 @@ function dedupeAgainstRecentBriefs(briefText, recentBriefs) {
   return remaining.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function buildPrompt({ allTweets, currentUtcDatetime, recentBriefs = [], backup = false }) {
+function buildPrompt({ allTweets, currentUtcDatetime, recentBriefs = [] }) {
   const numberedTweets = allTweets
     .map((t, i) => {
       const author = (typeof t.author === 'object' ? t.author?.userName : t.author) || 'unknown';
@@ -429,8 +427,8 @@ Exclusions (discard BEFORE organising — must not appear anywhere):
 - ENTERTAINMENT: celebrities, musicians, actors, awards, viral videos, reality TV, feuds
 - LIFESTYLE: home living, parenting, wellness, personal finance tips, food
 - CONSPIRACY / MISINFORMATION: flat-earth, hoax stories, staged-event claims
-${backup ? `- SOFT NEWS: fashion, arts, museums, royals, human interest, science curiosities, consumer advice, opinion columns and explainers, and local crime or accidents without national significance
-` : ''}- LOW-SIGNAL POLITICS: public reactions, family interest stories, opinion pieces without policy substance. POLITICS items must involve confirmed government policy, official appointments/dismissals, legislation, or election results.
+- SOFT NEWS: fashion, arts, museums, royals, human interest, science curiosities, consumer advice, opinion columns and explainers, and local crime or accidents without national significance
+- LOW-SIGNAL POLITICS: public reactions, family interest stories, opinion pieces without policy substance. POLITICS items must involve confirmed government policy, official appointments/dismissals, legislation, or election results.
 Only geopolitical, economic, security, or policy-relevant content proceeds to the output.
 
 Category guidance:

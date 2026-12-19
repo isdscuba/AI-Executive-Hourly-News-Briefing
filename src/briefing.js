@@ -3,8 +3,9 @@
 const fs = require('fs');
 const path = require('path');
 
+const config = require('./config');
 const { fetchAllTweets, getFetchErrors, getFailedBatchCount } = require('./twitter');
-const { fetchBackupFeeds } = require('./backupFeeds');
+const { fetchNewsFeeds } = require('./newsFeeds');
 const { stripAllBatches } = require('./transform');
 const { getState, saveState } = require('./state');
 const { generateBrief } = require('./gemini');
@@ -159,6 +160,24 @@ function describeFetchFailure() {
   return `Twitter API (twitterapis.com) ${is5xx ? 'provider error — server down/unavailable' : 'request failed'}: ${parts}`;
 }
 
+/** Fetches the Twitter batches and strips them to minimal fields (~95% token reduction). */
+async function fetchStrippedTweets(fetchSince) {
+  log(`Fetching tweets (5 batches in parallel, since: ${fetchSince || '1 hour ago'})...`);
+  const rawBatches = await fetchAllTweets(fetchSince);
+  const rawCounts = [1, 2, 3, 4, 5].map(n => rawBatches[`tweets${n}`].length);
+  const rawTotal = rawCounts.reduce((a, b) => a + b, 0);
+  log(`Batch 1: ${rawCounts[0]} | Batch 2: ${rawCounts[1]} | Batch 3: ${rawCounts[2]} | Batch 4: ${rawCounts[3]} | Batch 5: ${rawCounts[4]} | Total: ${rawTotal} tweets`);
+  const failedBatches = getFailedBatchCount() || 0;
+  if (failedBatches > 0 || rawTotal === 0) log(`${describeFetchFailure()} — ${failedBatches}/5 batches failed`);
+
+  const rawBytes = Buffer.byteLength(JSON.stringify(rawBatches), 'utf8');
+  const stripped = stripAllBatches(rawBatches);
+  const strippedBytes = Buffer.byteLength(JSON.stringify(stripped), 'utf8');
+  const reductionPct = Math.round((1 - strippedBytes / rawBytes) * 100);
+  log(`Payload: ${Math.round(rawBytes / 1024)}KB → ${Math.round(strippedBytes / 1024)}KB after strip (~${reductionPct}% reduction)`);
+  return { ...stripped };
+}
+
 async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
   log(`Starting briefing pipeline${isOpeningBrief ? ' [OPENING BRIEF — midnight window]' : ''}`);
 
@@ -182,46 +201,28 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
     }
   }
 
-  // Step 1: Fetch tweets
-  const sinceLabel = fetchSince
-    ? (fetchSince === midnightEtUtc ? 'midnight ET' : `${Math.round((Date.now() - new Date(fetchSince).getTime()) / 60000)}m ago (catch-up)`)
-    : '1 hour ago';
-  log(`Fetching tweets (5 batches in parallel, since: ${sinceLabel})...`);
-  const rawBatches = await fetchAllTweets(fetchSince);
-
-  const rawCounts = [1, 2, 3, 4, 5].map(n => rawBatches[`tweets${n}`].length);
-  const rawTotal = rawCounts.reduce((a, b) => a + b, 0);
-  log(`Batch 1: ${rawCounts[0]} | Batch 2: ${rawCounts[1]} | Batch 3: ${rawCounts[2]} | Batch 4: ${rawCounts[3]} | Batch 5: ${rawCounts[4]} | Total: ${rawTotal} tweets`);
-
-  // Step 2: Strip to minimal fields (~95% token reduction)
-  const rawBytes = Buffer.byteLength(JSON.stringify(rawBatches), 'utf8');
-  const stripped = stripAllBatches(rawBatches);
-  const strippedBytes = Buffer.byteLength(JSON.stringify(stripped), 'utf8');
-  const reductionPct = Math.round((1 - strippedBytes / rawBytes) * 100);
-  log(`Payload: ${Math.round(rawBytes / 1024)}KB → ${Math.round(strippedBytes / 1024)}KB after strip (~${reductionPct}% reduction)`);
-
-  // Step 4: Filter to new tweets only
   // Opening brief: filter since midnight ET (ignore lastRunAt — we want all overnight news)
   // Normal run: filter since last run timestamp
   const filterSince = isOpeningBrief ? midnightEtUtc : lastRunAt;
 
-  // Step 3: If any Twitter batch failed (after retries), or Twitter returned
-  // nothing at all, add the free backup feeds to whatever did arrive. They join
-  // before filtering, so every filter and dedup rule below applies to them too.
-  const failedBatches = getFailedBatchCount() || 0;
-  const usingBackup = failedBatches > 0 || rawTotal === 0;
-  if (usingBackup) {
-    log(`${describeFetchFailure()} — ${failedBatches}/5 batches failed, using backup feeds`);
-    const backupSince = filterSince || new Date(Date.now() - 7_200_000).toISOString();
-    const backupItems = await fetchBackupFeeds(backupSince);
-    if (rawTotal === 0 && backupItems.length === 0) {
-      log('No items from Twitter or backup feeds — skipping');
-      await sendTelegram('⚠️ No brief this run: no news came back from any source. The next run will cover the gap.', { backup: true })
-        .catch(e => log(`Health alert failed: ${e.message}`));
-      return;
-    }
-    stripped.tweets1 = [...stripped.tweets1, ...backupItems];
+  // Step 1: Fetch the news feeds, plus tweets if Twitter is switched on
+  const [feedItems, stripped] = await Promise.all([
+    fetchNewsFeeds(filterSince || new Date(Date.now() - 7_200_000).toISOString()),
+    config.twitter.enabled
+      ? fetchStrippedTweets(fetchSince)
+      : { tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] },
+  ]);
+
+  // Step 2: Merge before filtering, so every filter and dedup rule applies to both
+  stripped.tweets1 = [...stripped.tweets1, ...feedItems];
+  if (Object.values(stripped).flat().length === 0) {
+    log('No items from any source — skipping');
+    await sendTelegram('⚠️ No brief this run: no news came back from any source. The next run will cover the gap.')
+      .catch(e => log(`Health alert failed: ${e.message}`));
+    return;
   }
+
+  // Step 3: Filter to new items only
   const timestampFiltered = filterNewTweets(stripped, filterSince);
 
   // Step 4b: Tweet-level dedup — exact + near-duplicate, against stored history
@@ -254,7 +255,7 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
     const { delay, model: modelOverride } = attempts[i];
     if (delay > 0) await sleep(delay);
     try {
-      briefText = await generateBrief(newTweets, { modelOverride, recentBriefs, backup: usingBackup });
+      briefText = await generateBrief(newTweets, { modelOverride, recentBriefs });
       if (modelOverride) log(`Used fallback model: ${modelOverride}`);
       break;
     } catch (err) {
@@ -303,7 +304,7 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
   for (let i = 0; i < tgDelays.length; i++) {
     if (tgDelays[i] > 0) await sleep(tgDelays[i]);
     try {
-      const tgResult = await (usingBackup ? sendTelegram(cappedBrief, { backup: true }) : sendTelegram(cappedBrief));
+      const tgResult = await sendTelegram(cappedBrief);
       log(`Telegram OK (message_id: ${tgResult?.result?.message_id})`);
       recordSentBrief(cappedBrief, tgResult?.result?.message_id);
       sent = true;

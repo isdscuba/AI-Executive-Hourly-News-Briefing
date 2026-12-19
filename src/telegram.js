@@ -19,17 +19,14 @@ function formatEasternTime(date) {
 /**
  * Sends the intelligence brief to Telegram.
  * Message format:
- *   🐦 TWITTER INTEL BRIEF | {h:mm A ET}
+ *   INTEL BRIEF | {h:mm A ET}
  *
  *   {brief text, truncated to 3900 chars}
- *
- * Briefs that used the backup feeds are headed "[BACKUP FEED] INTEL BRIEF".
  */
-async function sendTelegram(briefText, { backup = false } = {}) {
+async function sendTelegram(briefText) {
   const time = formatEasternTime(new Date());
   const truncated = briefText.substring(0, 3900);
-  const title = backup ? '[BACKUP FEED] INTEL BRIEF' : '🐦 TWITTER INTEL BRIEF';
-  const message = `${title} | ${time}\n\n${truncated}`;
+  const message = `INTEL BRIEF | ${time}\n\n${truncated}`;
 
   const url = `https://api.telegram.org/bot${config.telegram.botToken}/sendMessage`;
 

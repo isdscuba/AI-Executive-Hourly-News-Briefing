@@ -5,6 +5,8 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 const config = {
   twitter: {
+    // Off since twitterapi.io shut down (Dec 2026). When on, tweets are added to the news feeds.
+    enabled: process.env.TWITTER_ENABLED === 'true',
     apiKey: process.env.TWITTER_API_KEY,
     apiBase: process.env.TWITTER_API_BASE || 'https://api.twitterapis.com/twitter/tweet/advanced_search',
     // 5 account batches executed in parallel
@@ -19,8 +21,8 @@ const config = {
     timeoutMs: 300_000, // 300 seconds per request
   },
 
-  // Free sources used only when the Twitter fetch fails (see src/backupFeeds.js)
-  backupFeeds: {
+  // Primary news sources: free, no API keys (see src/newsFeeds.js)
+  newsFeeds: {
     timeoutMs: 20_000,
     maxPerSource: 40, // newest items kept per source per run
     sources: [
@@ -40,7 +42,7 @@ const config = {
       { type: 'telegram', author: 'Osint613', source: 'Osint613' },
       { type: 'rss', author: 'BBCNews', source: 'https://feeds.bbci.co.uk/news/rss.xml' },
       { type: 'rss', author: 'BBCNews', source: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
-      // Extra outlets, backup only
+      // Wider news coverage
       { type: 'bluesky', author: 'CNN', source: 'cnn.com' },
       { type: 'rss', author: 'SkyNews', source: 'https://feeds.skynews.com/feeds/rss/home.xml' },
       { type: 'rss', author: 'SkyNews', source: 'https://feeds.skynews.com/feeds/rss/world.xml' },
@@ -50,13 +52,19 @@ const config = {
       { type: 'bluesky', author: 'GuardianUS', source: 'us.theguardian.com' },
       { type: 'bluesky', author: 'Politico', source: 'politico.com' },
       { type: 'bluesky', author: 'PoliticoEurope', source: 'politico.eu' },
+      { type: 'bluesky', author: 'Bloomberg', source: 'bloomberg.com' },
+      { type: 'bluesky', author: 'CNBC', source: 'cnbc.com' },
+      { type: 'bluesky', author: 'KyivIndependent', source: 'kyivindependent.com' },
+      { type: 'rss', author: 'SCMP', source: 'https://www.scmp.com/rss/91/feed' },
+      { type: 'rss', author: 'JPost', source: 'https://www.jpost.com/rss/rssfeedsfrontpage.aspx' },
+      { type: 'telegram', author: 'manniefabian', source: 'manniefabian' }, // Times of Israel military correspondent
     ],
   },
 
   gemini: {
     apiKey: process.env.GEMINI_API_KEY,
     model: process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite',
-    reviewModel: 'gemini-2.5-flash', // judges repeats/soft news in backup-feed briefs
+    reviewModel: 'gemini-2.5-flash', // judges repeats and soft news
   },
 
   telegram: {

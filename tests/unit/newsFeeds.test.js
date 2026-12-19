@@ -1,7 +1,7 @@
 'use strict';
 
 jest.mock('../../src/config', () => ({
-  backupFeeds: {
+  newsFeeds: {
     timeoutMs: 1000,
     maxPerSource: 2,
     sources: [
@@ -10,7 +10,7 @@ jest.mock('../../src/config', () => ({
     ],
   },
 }));
-const { fetchBackupFeeds, parseRss, parseBluesky, parseTelegram } = require('../../src/backupFeeds');
+const { fetchNewsFeeds, parseRss, parseBluesky, parseTelegram } = require('../../src/newsFeeds');
 
 const rssItem = (title, date, link = `https://x.example/news/${title}`) =>
   `<item><title>${title}</title><link>${link}</link><guid isPermaLink="false">${title}</guid><pubDate>${date}</pubDate></item>`;
@@ -35,7 +35,7 @@ describe('parsers', () => {
   });
 });
 
-describe('fetchBackupFeeds', () => {
+describe('fetchNewsFeeds', () => {
   beforeEach(() => fetchMock.resetMocks());
 
   it('keeps the newest items since the cutoff and skips non-news sections', async () => {
@@ -47,13 +47,13 @@ describe('fetchBackupFeeds', () => {
       rssItem('b', 'Sat, 19 Dec 2026 13:00:00 GMT'),
     ].join('');
     fetchMock.mockResponse(async req => (req.url.includes('rss.example') ? rss : JSON.stringify({ feed: [] })));
-    const items = await fetchBackupFeeds('2026-12-19T12:00:00Z');
+    const items = await fetchNewsFeeds('2026-12-19T12:00:00Z');
     expect(items.map(i => i.text)).toEqual(['c', 'b']);
   });
 
   it('still returns the other sources when one fails', async () => {
     fetchMock.mockResponse(async req => (req.url.includes('rss.example') ? { status: 500, body: '' } : JSON.stringify({ feed: [bskyPost('ok')] })));
-    const items = await fetchBackupFeeds('2026-12-19T12:00:00Z');
+    const items = await fetchNewsFeeds('2026-12-19T12:00:00Z');
     expect(items.map(i => i.text)).toEqual(['ok']);
   });
 });

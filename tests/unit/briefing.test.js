@@ -5,14 +5,18 @@ jest.mock('../../src/transform');
 jest.mock('../../src/state');
 jest.mock('../../src/gemini');
 jest.mock('../../src/telegram');
-jest.mock('../../src/backupFeeds');
+jest.mock('../../src/newsFeeds');
 
 const { fetchAllTweets } = require('../../src/twitter');
 const { stripAllBatches } = require('../../src/transform');
 const { getState, saveState } = require('../../src/state');
 const { generateBrief } = require('../../src/gemini');
 const { sendTelegram } = require('../../src/telegram');
-const { fetchBackupFeeds } = require('../../src/backupFeeds');
+const { fetchNewsFeeds } = require('../../src/newsFeeds');
+const config = require('../../src/config');
+
+// Twitter is off by default; most of these tests cover the path with it on
+beforeEach(() => { config.twitter.enabled = true; });
 const { runBriefingPipeline, filterNewTweets, dedupeAgainstRecentTweets } = require('../../src/briefing');
 
 const MOCK_RAW = {
@@ -37,7 +41,7 @@ function setupHappyPath({ lastRunAt = null, recentBriefs = [], recentTweets = []
   generateBrief.mockResolvedValue(MOCK_BRIEF);
   sendTelegram.mockResolvedValue({ ok: true, result: { message_id: 42 } });
   saveState.mockImplementation(() => {});
-  fetchBackupFeeds.mockResolvedValue([]);
+  fetchNewsFeeds.mockResolvedValue([]);
 }
 
 describe('filterNewTweets', () => {
@@ -329,7 +333,7 @@ describe('capBrief', () => {
   });
 });
 
-describe('runBriefingPipeline — backup feeds', () => {
+describe('runBriefingPipeline — news feeds', () => {
   const { getFetchErrors, getFailedBatchCount } = require('../../src/twitter');
   const EMPTY = { tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] };
   const item = (text, extra = {}) => ({ text, createdAt: new Date().toISOString(), author: 'Reuters', id: `at://${text}`, url: null, ...extra });
@@ -339,7 +343,7 @@ describe('runBriefingPipeline — backup feeds', () => {
     setupHappyPath();
     getFetchErrors.mockReturnValue([]);
     getFailedBatchCount.mockReturnValue(0);
-    fetchBackupFeeds.mockResolvedValue([item('Backup story')]);
+    fetchNewsFeeds.mockResolvedValue([item('Feed story')]);
   });
   afterEach(() => getFailedBatchCount.mockReturnValue(0));
 
@@ -350,25 +354,26 @@ describe('runBriefingPipeline — backup feeds', () => {
     getFailedBatchCount.mockReturnValue(5);
   };
 
-  it('is not used when every Twitter batch succeeds', async () => {
+  it('runs on the news feeds alone when Twitter is off', async () => {
+    config.twitter.enabled = false;
     await runBriefingPipeline();
-    expect(fetchBackupFeeds).not.toHaveBeenCalled();
+    expect(fetchAllTweets).not.toHaveBeenCalled();
+    expect(sentToGemini()).toEqual(['Feed story']);
     expect(sendTelegram).toHaveBeenCalledWith(MOCK_BRIEF);
-  });
-
-  it('replaces Twitter when it is down, sending one labelled brief and no error alert', async () => {
-    twitterDown();
-    await runBriefingPipeline();
-    expect(sentToGemini()).toEqual(['Backup story']);
-    expect(sendTelegram).toHaveBeenCalledTimes(1);
-    expect(sendTelegram).toHaveBeenCalledWith(MOCK_BRIEF, { backup: true });
     expect(saveState).toHaveBeenCalled();
   });
 
-  it('supplements the tweets that did arrive when only some batches fail', async () => {
-    getFailedBatchCount.mockReturnValue(2);
+  it('adds tweets to the news feeds when Twitter is on', async () => {
     await runBriefingPipeline();
-    expect(sentToGemini().sort()).toEqual(['Backup story', 'T1', 'T2']);
+    expect(sentToGemini().sort()).toEqual(['Feed story', 'T1', 'T2']);
+  });
+
+  it('still sends a brief, with no error alert, when Twitter is on but down', async () => {
+    twitterDown();
+    await runBriefingPipeline();
+    expect(sentToGemini()).toEqual(['Feed story']);
+    expect(sendTelegram).toHaveBeenCalledTimes(1);
+    expect(sendTelegram).toHaveBeenCalledWith(MOCK_BRIEF);
   });
 
   it('covers everything since the last sent brief, however long ago', async () => {
@@ -376,7 +381,7 @@ describe('runBriefingPipeline — backup feeds', () => {
     const lastRunAt = new Date(Date.now() - 12 * 3_600_000).toISOString();
     getState.mockReturnValue({ lastRunAt, recentBriefs: [], recentTweets: [] });
     await runBriefingPipeline();
-    expect(fetchBackupFeeds).toHaveBeenCalledWith(lastRunAt);
+    expect(fetchNewsFeeds).toHaveBeenCalledWith(lastRunAt);
   });
 
   it('applies the same id, URL, exact and near-duplicate rules against earlier tweets', async () => {
@@ -392,7 +397,7 @@ describe('runBriefingPipeline — backup feeds', () => {
         item(long, { id: 'c' }),
       ] }],
     });
-    fetchBackupFeeds.mockResolvedValue([
+    fetchNewsFeeds.mockResolvedValue([
       item('different words one', { id: 'same-id' }),
       item('different words two', { id: 'd', url: 'https://example.com/story?utm_source=bluesky' }),
       item('Exact same headline here', { id: 'e' }),
@@ -412,7 +417,7 @@ describe('runBriefingPipeline — backup feeds', () => {
 
   it('sends a short notice without Twitter error text when every source is empty', async () => {
     twitterDown();
-    fetchBackupFeeds.mockResolvedValue([]);
+    fetchNewsFeeds.mockResolvedValue([]);
     await runBriefingPipeline();
     expect(generateBrief).not.toHaveBeenCalled();
     expect(sendTelegram).toHaveBeenCalledTimes(1);
