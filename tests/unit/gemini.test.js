@@ -349,6 +349,14 @@ describe('reworded duplicates and empty URGENT header (2026-10-20 review)', () =
   });
 });
 
+test('verifyCitations: restores headings that lost their emoji', () => {
+  const raw = '🚨 URGENT DEVELOPMENTS:\n\nKEY INTELLIGENCE:\n\nSECURITY:\n* Strike killed twenty people at a northern market. [T1]\n\n**TECH:**\n* Strike killed twenty people near a northern school. [T1]';
+  const tweets = [{ text: 'Strike killed twenty people at a northern market near a school', createdAt: new Date().toISOString(), author: 'x' }];
+  const out = verifyCitations(raw, tweets);
+  expect(out).toContain('🛡️ SECURITY\n* Strike');
+  expect(out).toContain('🚗 TECHNOLOGY\n* Strike');
+});
+
 describe('reviewBrief', () => {
   const { reviewBrief, buildPrompt, generateBrief } = require('../../src/gemini');
   const BRIEF = [
@@ -387,6 +395,27 @@ describe('reviewBrief', () => {
     expect(await reviewBrief(BRIEF)).toBe(BRIEF);
     reply([1, 2, 3, 4].map(n => ({ n, repeatOf: null, soft: true })));
     expect(await reviewBrief(BRIEF)).toBe(BRIEF);
+  });
+
+  it('drops a story already sent in a recent brief unless it has a new fact', async () => {
+    const sent = ['KEY INTELLIGENCE:\n* Drones struck three ships near Romania.'];
+    reply([{ ...ok(1), sentBefore: 'S1', newFact: null }, ok(2), ok(3), ok(4)]);
+    expect(await reviewBrief(BRIEF, sent)).not.toContain('Ships hit');
+    expect(mockGenerateContent.mock.calls[0][0]).toContain('S1. Drones struck three ships near Romania.');
+    reply([{ ...ok(1), sentBefore: 1, newFact: 'a fourth ship sank' }, ok(2), ok(3), ok(4)]);
+    expect(await reviewBrief(BRIEF, sent)).toBe(BRIEF);
+    mockGenerateContent.mockResolvedValueOnce({ response: { text: () => '{"items":[{"n":1,"repeatOf":S1,"newFact":null},{"n":2},{"n":3},{"n":4}]}' } });
+    expect(await reviewBrief(BRIEF, sent)).not.toContain('Ships hit'); // unquoted S1
+    reply([{ ...ok(1), sentBefore: 9, newFact: null }, ok(2), ok(3), ok(4)]); // no such story
+    expect(await reviewBrief(BRIEF, sent)).toBe(BRIEF);
+  });
+
+  it('keeps an urgent story in the urgent slot, using the fuller copy', async () => {
+    const brief = '🚨 URGENT DEVELOPMENTS:\n\n🚨 Blast in Serbia.\n\n🛡️ SECURITY\n* Blast at Serbian TNT plant killed 14.\n* Other story.';
+    reply([{ ...ok(1), repeatOf: 2, urgent: true }, { ...ok(2), urgent: true }, ok(3)]);
+    expect(await reviewBrief(brief)).toBe('🚨 URGENT DEVELOPMENTS:\n\n🚨 Blast at Serbian TNT plant killed 14.\n\n🛡️ SECURITY\n* Other story.');
+    reply([{ ...ok(1), repeatOf: 2, urgent: false }, ok(2), ok(3)]); // not really urgent: stays in its section
+    expect(await reviewBrief(brief)).toContain('SECURITY\n* Blast at Serbian');
   });
 
   it('does not tell the model to discard older (overnight) items', () => {

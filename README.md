@@ -144,7 +144,7 @@ node-cron (schedule check)
   → filter: timestamp filter → tweet-text dedup against last 3 runs
   → write the brief (story exclusion list: last 8 briefs)
   → Gemini 2.5 Flash scores every item, then writes from the best 60
-  → Gemini 2.5 Flash review: drops repeats and soft news
+  → Gemini 2.5 Flash review: drops repeats (in this brief or recent ones) and soft news
   → Telegram sendMessage
   → save to data/state.json (rolling history, max 3 entries each)
 ```

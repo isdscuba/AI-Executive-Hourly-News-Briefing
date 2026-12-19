@@ -38,7 +38,7 @@ function verifyCitations(briefText, allTweets) {
 
   let inUrgentSection = false;
   let inKeySection = false;
-  const lines = briefText.split('\n');
+  const lines = briefText.split('\n').map(restoreHeading);
   const cleaned = lines.map(line => {
     let trimmed = line.trim();
 
@@ -134,6 +134,16 @@ const SECTION_HEADERS = new Set([
 // SECTION_HEADERS lists the bare form — match either.
 function isSectionHeaderLine(trimmedLine) {
   return SECTION_HEADERS.has(trimmedLine) || SECTION_HEADERS.has(trimmedLine.replace(/:\s*$/, ''));
+}
+
+// The model sometimes drops or alters a heading's emoji ("SECURITY:", "TECH:").
+// Put the standard heading back, or the line would be treated as a story.
+const headingName = line => line.replace(/^[^A-Z]+|[^A-Z]+$/g, '');
+const HEADING_BY_NAME = new Map([...SECTION_HEADERS].map(h => [headingName(h), h]));
+HEADING_BY_NAME.set('TECH', '🚗 TECHNOLOGY');
+function restoreHeading(line) {
+  if (/[a-z0-9]/.test(line) || isSectionHeaderLine(line.trim())) return line;
+  return HEADING_BY_NAME.get(headingName(line)) || line;
 }
 
 // Leading emoji of every SECTION_HEADERS entry that actually has one.
@@ -266,7 +276,7 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
     throw new Error(`Gemini returned no text (${reason})`);
   }
   const verified = verifyCitations(rawText, allTweets);
-  return tidyLayout(await reviewBrief(dedupeAgainstRecentBriefs(verified, recentBriefs)));
+  return tidyLayout(await reviewBrief(dedupeAgainstRecentBriefs(verified, recentBriefs), recentBriefs));
 }
 
 /**
@@ -366,24 +376,35 @@ const isStoryLine = line => {
 /**
  * Second model pass. News outlets word the same event so
  * differently that word-overlap dedup can't match them, so ask the model which
- * bullets repeat an event and which are soft news. It only returns bullet
- * numbers, so it can delete lines but never change or add a fact. Any failure
- * returns the brief unchanged.
+ * bullets repeat an event (in this brief or a recent one) and which are soft
+ * news. It only returns verdicts per bullet number, so it can delete a line or
+ * move one up to URGENT but never change or add a fact. Any failure returns
+ * the brief unchanged.
  */
-async function reviewBrief(briefText) {
+async function reviewBrief(briefText, recentBriefs = []) {
   const lines = briefText.split('\n');
   const storyIdx = lines.map((l, i) => (isStoryLine(l) ? i : -1)).filter(i => i >= 0);
-  if (storyIdx.length < 2) return briefText;
+  const sent = (recentBriefs || []).flatMap(extractBullets).map(b => b.replace(/^(\*|🚨)\s*/, ''));
+  if (storyIdx.length < 2 && sent.length === 0) return briefText;
 
   const prompt = `You are the final editor of a C-suite intelligence brief. Judge EVERY numbered bullet, in order, and return JSON only.
 
-For each bullet return {"n": <number>, "repeatOf": <number or null>, "soft": <true or false>}.
+For each bullet return {"n": <number>, "repeatOf": <number or null>, "sentBefore": <"S1"-style string or null>, "newFact": <text or null>, "soft": <true or false>, "urgent": <true or false>}.
 
 repeatOf: set it when this bullet is about the SAME underlying event, announcement or deal as another bullet, even when worded differently, seen from another angle, or naming different people (for example "PM announces plan to abolish the Lords" and "Britain moves to scrap its upper house"). Keep the most specific bullet of the group (names, numbers, places) with repeatOf null, and point the others at it. Separate events in the same war, country or topic are NOT repeats: strikes on two different targets are two stories. If unsure, use null.
 
+sentBefore: the number of the ALREADY SENT story (S1, S2...) that covers the SAME event, else null. A different event in the same war, country or topic is NOT the same event.
+
+newFact: only when sentBefore is set. Quote the words in this bullet that report something which happened or became known since that story: a higher toll, a new decision, a new suspect or culprit, an arrest, a response, a next step. null when the bullet only restates, rewords, rounds or shortens what was already sent, or only adds background or a source name. The same toll in vaguer words ("scores injured" after "more than 60 injured") is null.
+
+urgent: true only for strikes or attacks with casualties or significant damage, mass-casualty events (including a state being officially blamed for one), record-breaking market moves, or imminent major threats.
+
 soft: true when an executive tracking geopolitics, security, markets, government policy, energy and major business would not need it: fashion, celebrity, culture, lifestyle, human interest, consumer advice; a commentator's, executive's or celebrity's opinion, proposal or prediction with no decision or event behind it; local crime, shootings, trials or accidents without national significance. False for any military, security or civil-defence alert or warning (even a vague one), the position of a national leader or senior official on war, peace, troops, trade or alliances (even if only reported), congressional or parliamentary action, notable resignations, government decisions and proposals, court rulings on national policy, protests with national impact, wars, mass-casualty events, terrorism, sanctions, markets, energy, and major company or AI-industry news. If unsure, use false.
 
-Return exactly: {"items":[{"n":1,"repeatOf":null,"soft":false}]} with one entry per bullet.
+Return exactly: {"items":[{"n":1,"repeatOf":null,"sentBefore":null,"newFact":null,"soft":false,"urgent":false}]} with one entry per bullet.
+
+ALREADY SENT (for sentBefore only, do not judge these):
+${sent.map((b, i) => `S${i + 1}. ${b}`).join('\n') || '(none)'}
 
 BULLETS:
 ${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '')}`).join('\n')}`;
@@ -391,20 +412,37 @@ ${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '
   try {
     const model = getGenAI().getGenerativeModel({
       model: config.gemini.reviewModel,
-      generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 4096 },
+      generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 8192 },
     });
     const result = await model.generateContent(prompt);
-    const { items } = JSON.parse(result.response.text());
+    // The model sometimes forgets the quotes around S numbers
+    const { items } = JSON.parse(result.response.text().replace(/(:\s*)(S\d+)(?=\s*[,}])/g, '$1"$2"'));
     const verdicts = new Map(items.map(item => [item.n, item]));
 
     const drop = new Map(); // bullet number → reason
     for (let n = 1; n <= storyIdx.length; n++) {
-      const { soft, repeatOf } = verdicts.get(n) || {};
-      if (soft === true) { drop.set(n, 'soft news'); continue; }
-      // Only drop a repeat if the bullet it points at really survives,
-      // or the story would vanish from the brief entirely.
+      const { soft, repeatOf, newFact, sentBefore = null } = verdicts.get(n) || {};
+      const sentNo = Number(String(sentBefore ?? (/^S\d+$/i.test(repeatOf) ? repeatOf : '')).replace(/^S/i, ''));
+      if (soft === true) drop.set(n, 'soft news');
+      else if (sent[sentNo - 1] && newFact && newFact !== 'null') console.log(`[${new Date().toISOString()}] Review kept #${n} as an update to "${sent[sentNo - 1].slice(0, 60)}" (new: ${String(newFact).slice(0, 100)})`);
+      else if (sent[sentNo - 1]) drop.set(n, `already sent: "${sent[sentNo - 1].slice(0, 80)}"`);
+    }
+    // Only drop a repeat if the bullet it points at really survives,
+    // or the story would vanish from the brief entirely.
+    const urgentEnd = lines.findIndex(l => !l.trim().startsWith('🚨 URGENT')
+      && (l.trim().startsWith('KEY INTELLIGENCE') || isSectionHeaderLine(l.trim())));
+    const isUrgent = n => urgentEnd === -1 || storyIdx[n - 1] < urgentEnd;
+    for (let n = 1; n <= storyIdx.length; n++) {
+      const { repeatOf, urgent } = verdicts.get(n) || {};
       const kept = verdicts.get(repeatOf);
-      if (repeatOf !== n && kept && kept.soft !== true && !kept.repeatOf) drop.set(n, `repeat of #${repeatOf}`);
+      if (drop.has(n) || repeatOf === n || !kept || kept.repeatOf || drop.has(repeatOf)) continue;
+      drop.set(n, `repeat of #${repeatOf}`);
+      // The fuller copy wins, but an urgent story keeps its urgent slot
+      if (isUrgent(n) && !isUrgent(repeatOf) && urgent === true && kept.urgent === true) {
+        lines[storyIdx[n - 1]] = `🚨 ${lines[storyIdx[repeatOf - 1]].trim().replace(/^(\*|🚨)\s*/, '')}`;
+        drop.delete(n);
+        drop.set(repeatOf, `moved up to urgent slot #${n}`);
+      }
     }
     if (drop.size === 0) return briefText;
     if (drop.size >= storyIdx.length) throw new Error('review would remove every story');
@@ -513,7 +551,9 @@ Style: Each bullet must be one complete, informative sentence of 12–20 words. 
 
 Nuance: Use "reports indicate" / "claims" when the source hedges. Never upgrade tentative info.
 
-Attribution: Name the source inside the sentence for any claim by a government, military, militant group or state media about its own actions, its enemy's losses, or an event nobody else has confirmed ("Ukraine's General Staff says Russia lost…", "Iranian state media report four tankers ablaze…", "The Houthis claim…"). Never state such a claim as plain fact.
+Attribution: Name the source inside the sentence for any claim by a government, military, militant group or state media about its own actions, its enemy's losses, or an event nobody else has confirmed ("Ukraine's General Staff says Russia lost…", "Iranian state media report four tankers ablaze…", "The Houthis claim…"). Never state such a claim as plain fact. When a tweet says a story comes from another outlet's report or from unnamed officials, name that outlet and keep the hedge ("The New York Times reports US officials blame…", "…, Bloomberg reports"). Never write that officials "state" or "confirm" something a tweet only says they "are said to" believe. Do not credit the account that posted a tweet.
+
+Specifics: Give both killed and wounded when the tweets do. Say what happened and when instead of vague phrases like "previous regional attacks"; keep dates such as "next month".
 
 People: Never add a title, role, party or first name that the tweets do not give. Your own knowledge of who holds which office is out of date. If the tweet says only "Eisenkot", write "Eisenkot".
 
@@ -540,7 +580,7 @@ Category guidance:
 
 📑 OUTPUT FORMAT — start output immediately with 🚨 URGENT DEVELOPMENTS, no preamble.
 
-🚨 URGENT DEVELOPMENTS: 3–4 most critical developments only. Each under 25 words + citation. Each starts with 🚨. One blank line between entries. Reserve URGENT strictly for: confirmed military strikes with casualties or significant damage, mass casualty events, record-breaking market moves (circuit breakers, all-time highs/lows), or imminent existential threats. NOT for diplomatic statements, condemnations, denials, policy announcements, or personnel changes. Unproven allegations and accusations of wrongdoing NEVER go in URGENT: put them in KEY INTELLIGENCE, worded as allegations.
+🚨 URGENT DEVELOPMENTS: 3–4 most critical developments only. Each under 25 words + citation. Each starts with 🚨. One blank line between entries. Reserve URGENT strictly for: confirmed military strikes with casualties or significant damage, mass casualty events, record-breaking market moves (circuit breakers, all-time highs/lows), or imminent existential threats. NOT for diplomatic statements, condemnations, denials, policy announcements, arrests, personnel changes, or incidents that caused no casualties or disruption. Unproven allegations and accusations of wrongdoing NEVER go in URGENT: put them in KEY INTELLIGENCE, worded as allegations. Exception: officials blaming a state for a deadly attack may go in URGENT, with the source named.
 
 STRICT DEDUP: After drafting KEY INTELLIGENCE, list every subject in URGENT DEVELOPMENTS and delete any KEY INTELLIGENCE bullet that mentions, echoes, or provides background on those subjects.
 
@@ -559,7 +599,12 @@ NO DUPLICATION: Every story appears exactly once in the entire output.
 NO MARKDOWN: No bold, no italics, no headers with #. Plain text and emoji symbols only.
 
 TWEET DATA (${allTweets.length} tweets, numbered for citation):
-${numberedTweets}${topStoryChecklist}`;
+${numberedTweets}${topStoryChecklist}
+
+BEFORE YOU ANSWER, check every bullet:
+- Its tweet says another outlet has the story ("Bloomberg is out with…", "The New York Times reports…")? Then the bullet must name that outlet.
+- Its tweet gives both killed and wounded? Then the bullet must give both numbers.
+- It names the country or place, and the person if the tweet names them.`;
 }
 
 module.exports = {
