@@ -27,7 +27,9 @@ All notable changes to this project will be documented here.
 
 ### Fixed
 - Morning brief no longer loses overnight stories: the prompt's 2-hour rule is gone and the per-source limit is 100 (was 40)
-- Busy runs (over 100 items) are scored for importance first, so top stories are no longer skipped at random (3 Gemini calls at most)
+- Items are scored for importance first, so top stories are no longer skipped at random (3 Gemini calls at most)
+- Claims by governments, militaries and state media are attributed, and unproven allegations stay out of Urgent
+- Layout is rebuilt in code: bullets, one heading per section
 - A reply blocked by Gemini's content filter is retried instead of silently dropping the run's news
 - Batches now follow pagination (up to 5 pages); previously anything past the first 20 tweets was silently dropped
 

@@ -78,7 +78,7 @@ describe('generateBrief — prompt construction', () => {
 describe('generateBrief — response handling', () => {
   it('returns extracted text string', async () => {
     mockGenerateContent.mockResolvedValue({ response: { text: () => 'The brief' } });
-    expect(await generateBrief(BATCHES)).toBe('The brief');
+    expect(await generateBrief(BATCHES)).toBe('KEY INTELLIGENCE:\n\n* The brief');
   });
 
   it('throws when Gemini API fails', async () => {
@@ -389,13 +389,6 @@ describe('reviewBrief', () => {
     expect(await reviewBrief(BRIEF)).toBe(BRIEF);
   });
 
-  it('removes the leftover heading when the model writes its brief twice', async () => {
-    const once = 'KEY INTELLIGENCE:\n\n🛡️ SECURITY\n\n* Romanian jet downs a drone over its airspace.';
-    mockGenerateContent.mockResolvedValue({ response: { text: () => `${once}\n\n${once}` } });
-    const out = await generateBrief({ tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] });
-    expect(out.match(/KEY INTELLIGENCE/g)).toHaveLength(1);
-  });
-
   it('does not tell the model to discard older (overnight) items', () => {
     const prompt = buildPrompt({ allTweets: [], currentUtcDatetime: 'now' });
     expect(prompt).not.toMatch(/past 2 hours/i);
@@ -426,7 +419,7 @@ describe('shortlistTweets (busy runs)', () => {
     reply('{"scores":[[1,5],[2,0] [3,4],[4,2]');
     const out = await shortlistTweets(tweets);
     expect(out.map(t => t.text)).toEqual(['quake', 'rate hike']);
-    expect(out.map(t => !!t.topStory)).toEqual([true, false]);
+    expect(out.map(t => !!t.topStory)).toEqual([true, true]); // 4s count too when there are few of them
   });
 
   it('falls back to every item when scoring fails or is incomplete', async () => {
@@ -458,5 +451,21 @@ describe('shortlistTweets (busy runs)', () => {
   it('throws on a blocked reply, so the run is retried instead of marking the news as seen', async () => {
     mockGenerateContent.mockResolvedValueOnce({ response: { text: () => '', candidates: [{ finishReason: 'PROHIBITED_CONTENT' }] } });
     await expect(generateBrief({ tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] })).rejects.toThrow('PROHIBITED_CONTENT');
+  });
+});
+
+describe('tidyLayout', () => {
+  const { tidyLayout } = require('../../src/gemini');
+
+  it('adds missing bullets and headings, and merges repeated sections', () => {
+    const messy = '🚨 URGENT DEVELOPMENTS:\nShips hit by drones.\n\n🚨 URGENT DEVELOPMENTS:\n* Tankers ablaze.\n\n🌍 INTERNATIONAL:\nTax bill passes.\n\n🛡️ SECURITY\n*   Letter bomb seized.\n\n🌍 INTERNATIONAL\nProbe requested.';
+    expect(tidyLayout(messy)).toBe('🚨 URGENT DEVELOPMENTS:\n\n🚨 Ships hit by drones.\n\n🚨 Tankers ablaze.\n\nKEY INTELLIGENCE:\n\n🌍 INTERNATIONAL\n* Tax bill passes.\n* Probe requested.\n\n🛡️ SECURITY\n* Letter bomb seized.');
+  });
+
+  it('leaves a tidy brief unchanged and drops empty headings', () => {
+    const tidy = 'KEY INTELLIGENCE:\n\n🚨 BREAKING\n* Story one.';
+    expect(tidyLayout(tidy)).toBe(tidy);
+    expect(tidyLayout(`${tidy}\n\nKEY INTELLIGENCE:\n`)).toBe(tidy);
+    expect(tidyLayout('🚨 URGENT DEVELOPMENTS:\n\nKEY INTELLIGENCE:')).toBe('');
   });
 });

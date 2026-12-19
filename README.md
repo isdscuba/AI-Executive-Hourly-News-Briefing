@@ -38,7 +38,7 @@ Keep batches balanced — the service waits for all 5 to finish before generatin
 
 - **News sources**: free Bluesky, RSS and Telegram feeds; no API keys (`src/newsFeeds.js`)
 - **Twitter data** (optional, off by default): [TwitterAPIs](https://www.twitterapis.com) — a third-party Twitter API provider, not the official Twitter API. Cheaper and less restrictive for read-only use.
-- **AI summarization**: Gemini 2.5 Flash-Lite (`thinkingBudget=0` — fast, no extended reasoning)
+- **AI summarization**: Gemini 2.5 Flash, up to 3 calls per brief: score, write, review (Flash-Lite writes runs of 10 items or fewer)
 - **Delivery**: Telegram Bot API
 - **Scheduler**: `node-cron` running on the local machine
 - **Dedup**: Last 3 briefs + last 3 tweet sets stored in `data/state.json` — prevents re-reporting stories and re-processing identical tweets across runs
@@ -142,8 +142,8 @@ node-cron (schedule check)
   → fetch all news feeds in parallel (plus Twitter, if enabled)
   → load data/state.json (last 3 briefs + tweet sets, for dedup)
   → filter: timestamp filter → tweet-text dedup against last 3 runs
-  → Gemini 2.5 Flash-Lite (story exclusion list: last 3 briefs)
-  → on busy runs (100+ items): Gemini 2.5 Flash scores every item first, then writes from the best 60
+  → write the brief (story exclusion list: last 8 briefs)
+  → Gemini 2.5 Flash scores every item, then writes from the best 60
   → Gemini 2.5 Flash review: drops repeats and soft news
   → Telegram sendMessage
   → save to data/state.json (rolling history, max 3 entries each)

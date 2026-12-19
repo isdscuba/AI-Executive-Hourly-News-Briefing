@@ -62,9 +62,9 @@ const config = {
   gemini: {
     apiKey: process.env.GEMINI_API_KEY,
     model: process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite',
-    shortlistAbove: 100, // runs with more items than this (e.g. overnight) are scored and cut down first
+    shortlistAbove: 10, // runs with more items than this are scored for importance first
     shortlistSize: 60,
-    reviewModel: 'gemini-2.5-flash', // scores busy runs, writes them, and reviews every brief
+    reviewModel: 'gemini-2.5-flash', // scores the items, writes the brief, and reviews it
   },
 
   telegram: {

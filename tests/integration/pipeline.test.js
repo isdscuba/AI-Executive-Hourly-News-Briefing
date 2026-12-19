@@ -100,7 +100,7 @@ describe('Full pipeline integration', () => {
     const { runBriefingPipeline } = require('../../src/briefing');
     await runBriefingPipeline();
     // verifyCitations strips the [Tx] tag from a verified bullet before it's saved.
-    expect(mockSaveState).toHaveBeenCalledWith('* Israeli forces strike Hezbollah command center.', expect.any(Object));
+    expect(mockSaveState).toHaveBeenCalledWith('KEY INTELLIGENCE:\n\n* Israeli forces strike Hezbollah command center.', expect.any(Object));
   });
 
   it('filters out old tweets when lastRunAt is set, skipping Gemini if none remain', async () => {

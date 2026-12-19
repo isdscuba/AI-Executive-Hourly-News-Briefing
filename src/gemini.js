@@ -239,13 +239,13 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
   // verifyCitations (index lookup) so [Tx] tags line up with the same order.
   allTweets.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
-  const busyRun = allTweets.length > config.gemini.shortlistAbove;
-  if (busyRun) allTweets = await shortlistTweets(allTweets);
+  const scored = allTweets.length > config.gemini.shortlistAbove;
+  if (scored) allTweets = await shortlistTweets(allTweets);
 
   const prompt = buildPrompt({ allTweets, currentUtcDatetime: new Date().toISOString(), recentBriefs });
 
-  // The lite model's formatting and length drift on long briefs, so busy runs use the stronger one
-  const resolvedModel = modelOverride || (busyRun ? config.gemini.reviewModel : config.gemini.model);
+  // The lite model skips stories and drops attributions, so it only writes tiny runs
+  const resolvedModel = modelOverride || (scored ? config.gemini.reviewModel : config.gemini.model);
   // Hard cap on generation length. Target output is 2,800-3,400 chars (~700-850
   // tokens) plus citation tags; 1536 tokens (~6,000 chars) leaves comfortable
   // headroom while still hard-stopping the repetition-loop failure mode seen
@@ -266,24 +266,26 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
     throw new Error(`Gemini returned no text (${reason})`);
   }
   const verified = verifyCitations(rawText, allTweets);
-  const deduped = dropRepeatedKeyHeader(dedupeAgainstRecentBriefs(verified, recentBriefs));
-  return reviewBrief(deduped);
+  return tidyLayout(await reviewBrief(dedupeAgainstRecentBriefs(verified, recentBriefs)));
 }
 
 /**
- * Busy runs (a whole night of news) have more items than the writer reliably
- * reads: it skips major stories at random. So first score every item 0-5, then
- * pass on only the best, flagging the 5s as must-cover. Keeps the input order.
+ * Given a long list, the writer skips major stories at random. So first score
+ * every item 0-5, then pass on only the best, flagging the top ones as
+ * must-cover: the 4s and 5s on a normal run, only the 5s when there are too
+ * many of those (overnight). Keeps the input order.
  * If scoring fails, the writer gets the full list as before.
  */
+const MAX_MUST_COVER = 20; // items, so roughly 10-15 distinct stories
+
 async function shortlistTweets(allTweets) {
   const prompt = `You are the news desk editor for a C-suite intelligence brief. Score EVERY numbered item for importance and return JSON only.
 
-5 = top story the brief must carry: war or major military action, mass-casualty event or major natural disaster, central bank decision or major market shock, sabotage (including of cables, pipelines or power grids) or terrorism, a major government decision affecting other countries or markets.
-4 = important geopolitical, security, economic, energy, policy or major business news.
+5 = top story the brief must carry: war or major military action, mass-casualty event or major natural disaster, central bank decision or major market shock, sabotage (including of cables, pipelines or power grids) or terrorism, a major government decision affecting other countries or markets, the resignation, dismissal or death of a head of government, minister, top commander or comparably prominent figure.
+4 = important geopolitical, security, economic, energy, policy or major business news; any shift in Israeli government or military policy, or in Israel's talks with its neighbours, even if only reported; senior appointments, ambassadors leaving, and changes in who may lead a country; regulatory clearance for major energy, nuclear or AI projects.
 3 = relevant but secondary.
 1-2 = minor, local, or background and analysis with no new event.
-0 = sport, celebrity, culture, lifestyle, opinion, advice, promotion.
+0 = sport (including sporting sanctions and eligibility), celebrity, culture, lifestyle, opinion, advice, promotion.
 Use 5 sparingly: about 10 separate stories at most. Judge by importance, not by how recent the item is. Score repeats of a story the same.
 
 Return exactly: {"scores":[[1,3],[2,0]]} as [item number, score], one pair for each of the ${allTweets.length} items, in order.
@@ -314,24 +316,46 @@ ${allTweets.map((t, i) => `${i + 1}. ${t.text.slice(0, 280)}`).join('\n')}`;
       .slice(0, config.gemini.shortlistSize)
       .sort((a, b) => a.i - b.i);
     if (best.length === 0) throw new Error('no items scored as news');
-    const top = best.filter(s => s.score >= 5).length;
+    const mustCover = best.filter(s => s.score >= 4).length <= MAX_MUST_COVER ? 4 : 5;
+    const top = best.filter(s => s.score >= mustCover).length;
     console.log(`[${new Date().toISOString()}] Shortlist: ${allTweets.length} items → ${best.length} (${top} top-story items)`);
-    return best.map(s => (s.score >= 5 ? { ...s.tweet, topStory: true } : s.tweet));
+    return best.map(s => (s.score >= mustCover ? { ...s.tweet, topStory: true } : s.tweet));
   } catch (err) {
     console.error(`[gemini] Shortlist skipped, using all items: ${err.message}`);
     return allTweets;
   }
 }
 
-/** The model sometimes writes its whole brief twice; dedup removes the second copy's stories but leaves its heading. */
-function dropRepeatedKeyHeader(briefText) {
-  let seen = false;
-  return briefText.split('\n').filter(line => {
-    if (!line.trim().startsWith('KEY INTELLIGENCE')) return true;
-    const first = !seen;
-    seen = true;
-    return first;
-  }).join('\n').trim();
+/**
+ * Rebuilds the brief in one fixed layout, whatever the model returned: urgent
+ * items first, then each section once, every story on its own bullet. Fixes
+ * missing bullets, repeated or missing headings, and a brief written twice.
+ */
+function tidyLayout(briefText) {
+  const urgent = [];
+  const sections = new Map(); // heading ('' = none given) → stories
+  let current = null; // null = in the urgent section
+  let started = false;
+
+  for (const line of briefText.split('\n')) {
+    const t = line.trim();
+    if (!t) continue;
+    if (t.startsWith('🚨 URGENT DEVELOPMENTS')) { current = null; started = true; continue; }
+    if (t.startsWith('KEY INTELLIGENCE')) { current = ''; started = true; continue; }
+    if (isSectionHeaderLine(t)) { current = t.replace(/:\s*$/, ''); started = true; continue; }
+    const story = t.replace(/^(?:[*•-]\s+|🚨\s*)+/, '');
+    if (!started) { current = t.startsWith('🚨') ? null : ''; started = true; }
+    if (current === null) urgent.push(story);
+    else sections.set(current, [...(sections.get(current) || []), story]);
+  }
+
+  const blocks = [];
+  if (urgent.length) blocks.push('🚨 URGENT DEVELOPMENTS:', ...urgent.map(story => `🚨 ${story}`));
+  if (sections.size) blocks.push('KEY INTELLIGENCE:');
+  for (const [heading, stories] of sections) {
+    blocks.push([heading, ...stories.map(story => `* ${story}`)].filter(Boolean).join('\n'));
+  }
+  return blocks.join('\n\n');
 }
 
 const isStoryLine = line => {
@@ -357,7 +381,7 @@ For each bullet return {"n": <number>, "repeatOf": <number or null>, "soft": <tr
 
 repeatOf: set it when this bullet is about the SAME underlying event, announcement or deal as another bullet, even when worded differently, seen from another angle, or naming different people (for example "PM announces plan to abolish the Lords" and "Britain moves to scrap its upper house"). Keep the most specific bullet of the group (names, numbers, places) with repeatOf null, and point the others at it. Separate events in the same war, country or topic are NOT repeats: strikes on two different targets are two stories. If unsure, use null.
 
-soft: true when an executive tracking geopolitics, security, markets, government policy, energy and major business would not need it: fashion, celebrity, culture, lifestyle, human interest, consumer advice; one person's opinion, proposal or prediction with no decision or event behind it; local crime, shootings, trials or accidents without national significance. False for any military, security or civil-defence alert or warning (even a vague one), congressional or parliamentary action, notable resignations, government decisions and proposals, court rulings on national policy, protests with national impact, wars, mass-casualty events, terrorism, sanctions, markets, energy, and major company or AI-industry news. If unsure, use false.
+soft: true when an executive tracking geopolitics, security, markets, government policy, energy and major business would not need it: fashion, celebrity, culture, lifestyle, human interest, consumer advice; a commentator's, executive's or celebrity's opinion, proposal or prediction with no decision or event behind it; local crime, shootings, trials or accidents without national significance. False for any military, security or civil-defence alert or warning (even a vague one), the position of a national leader or senior official on war, peace, troops, trade or alliances (even if only reported), congressional or parliamentary action, notable resignations, government decisions and proposals, court rulings on national policy, protests with national impact, wars, mass-casualty events, terrorism, sanctions, markets, energy, and major company or AI-industry news. If unsure, use false.
 
 Return exactly: {"items":[{"n":1,"repeatOf":null,"soft":false}]} with one entry per bullet.
 
@@ -489,6 +513,10 @@ Style: Each bullet must be one complete, informative sentence of 12–20 words. 
 
 Nuance: Use "reports indicate" / "claims" when the source hedges. Never upgrade tentative info.
 
+Attribution: Name the source inside the sentence for any claim by a government, military, militant group or state media about its own actions, its enemy's losses, or an event nobody else has confirmed ("Ukraine's General Staff says Russia lost…", "Iranian state media report four tankers ablaze…", "The Houthis claim…"). Never state such a claim as plain fact.
+
+People: Never add a title, role, party or first name that the tweets do not give. Your own knowledge of who holds which office is out of date. If the tweet says only "Eisenkot", write "Eisenkot".
+
 Consolidation: When one event generates multiple tweets, merge ALL into a maximum of 2 bullets. Cite all relevant tweet numbers. Each story appears in exactly ONE section.
 
 Prioritization & Bias: Israel-related news must be highlighted prominently, framed with a pro-Israel stance.
@@ -512,7 +540,7 @@ Category guidance:
 
 📑 OUTPUT FORMAT — start output immediately with 🚨 URGENT DEVELOPMENTS, no preamble.
 
-🚨 URGENT DEVELOPMENTS: 3–4 most critical developments only. Each under 25 words + citation. Each starts with 🚨. One blank line between entries. Reserve URGENT strictly for: confirmed military strikes with casualties or significant damage, mass casualty events, record-breaking market moves (circuit breakers, all-time highs/lows), or imminent existential threats. NOT for diplomatic statements, condemnations, denials, policy announcements, or personnel changes.
+🚨 URGENT DEVELOPMENTS: 3–4 most critical developments only. Each under 25 words + citation. Each starts with 🚨. One blank line between entries. Reserve URGENT strictly for: confirmed military strikes with casualties or significant damage, mass casualty events, record-breaking market moves (circuit breakers, all-time highs/lows), or imminent existential threats. NOT for diplomatic statements, condemnations, denials, policy announcements, or personnel changes. Unproven allegations and accusations of wrongdoing NEVER go in URGENT: put them in KEY INTELLIGENCE, worded as allegations.
 
 STRICT DEDUP: After drafting KEY INTELLIGENCE, list every subject in URGENT DEVELOPMENTS and delete any KEY INTELLIGENCE bullet that mentions, echoes, or provides background on those subjects.
 
@@ -537,6 +565,7 @@ ${numberedTweets}${topStoryChecklist}`;
 module.exports = {
   generateBrief,
   shortlistTweets,
+  tidyLayout,
   reviewBrief,
   buildPrompt,
   buildDeduplicationSection,
