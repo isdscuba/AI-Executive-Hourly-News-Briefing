@@ -56,6 +56,7 @@ const config = {
   gemini: {
     apiKey: process.env.GEMINI_API_KEY,
     model: process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite',
+    reviewModel: 'gemini-2.5-flash', // judges repeats/soft news in backup-feed briefs
   },
 
   telegram: {

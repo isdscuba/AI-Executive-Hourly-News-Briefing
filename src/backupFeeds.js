@@ -11,7 +11,7 @@ const config = require('./config');
 const BLUESKY_API = 'https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed';
 const MAX_TEXT = 500;
 // Non-news sections, matched on the article URL path
-const SKIP_SECTIONS = /\/(sports?|football|film|movies|music|tv-and-radio|stage|books|food|lifeandstyle|lifestyle|fashion|games|travel|entertainment|artanddesign)\//i;
+const SKIP_SECTIONS = /\/(sports?|football|film|movies|music|tv-and-radio|stage|books|food|lifeandstyle|lifestyle|fashion|games|travel|entertainment|artanddesign|culture|commentisfree|opinion)\//i;
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', ndash: '–', mdash: '—', hellip: '…', pound: '£', euro: '€' };
 

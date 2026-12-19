@@ -221,9 +221,11 @@ ${bulletList}
  * @param {Object} strippedBatches - { tweets1..5 }
  * @param {string[]} [opts.recentBriefs] - up to config.history.maxEntries previous
  *   brief texts (newest first), used to suppress already-reported stories
+ * @param {boolean} [opts.backup] - true when backup news feeds are in the mix: adds a
+ *   stricter hard-news rule and the reviewBrief() pass
  * @returns {string} Verified brief text
  */
-async function generateBrief(strippedBatches, { modelOverride, recentBriefs = [] } = {}) {
+async function generateBrief(strippedBatches, { modelOverride, recentBriefs = [], backup = false } = {}) {
   const allTweets = [
     ...strippedBatches.tweets1,
     ...strippedBatches.tweets2,
@@ -239,7 +241,7 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
   // verifyCitations (index lookup) so [Tx] tags line up with the same order.
   allTweets.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
-  const prompt = buildPrompt({ allTweets, currentUtcDatetime: new Date().toISOString(), recentBriefs });
+  const prompt = buildPrompt({ allTweets, currentUtcDatetime: new Date().toISOString(), recentBriefs, backup });
 
   const resolvedModel = modelOverride || config.gemini.model;
   // Hard cap on generation length. Target output is 2,800-3,400 chars (~700-850
@@ -254,7 +256,83 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
 
   const result = await model.generateContent(prompt);
   const verified = verifyCitations(result.response.text(), allTweets);
-  return dedupeAgainstRecentBriefs(verified, recentBriefs);
+  const deduped = dropRepeatedKeyHeader(dedupeAgainstRecentBriefs(verified, recentBriefs));
+  return backup ? reviewBrief(deduped) : deduped;
+}
+
+/** The model sometimes writes its whole brief twice; dedup removes the second copy's stories but leaves its heading. */
+function dropRepeatedKeyHeader(briefText) {
+  let seen = false;
+  return briefText.split('\n').filter(line => {
+    if (!line.trim().startsWith('KEY INTELLIGENCE')) return true;
+    const first = !seen;
+    seen = true;
+    return first;
+  }).join('\n').trim();
+}
+
+const isStoryLine = line => {
+  const t = line.trim();
+  return t.length > 0 && !t.startsWith('🚨 URGENT') && !t.startsWith('KEY INTELLIGENCE') && !isSectionHeaderLine(t);
+};
+
+/**
+ * Second model pass for backup-feed briefs. News outlets word the same event so
+ * differently that word-overlap dedup can't match them, so ask the model which
+ * bullets repeat an event and which are soft news. It only returns bullet
+ * numbers, so it can delete lines but never change or add a fact. Any failure
+ * returns the brief unchanged.
+ */
+async function reviewBrief(briefText) {
+  const lines = briefText.split('\n');
+  const storyIdx = lines.map((l, i) => (isStoryLine(l) ? i : -1)).filter(i => i >= 0);
+  if (storyIdx.length < 2) return briefText;
+
+  const prompt = `You are the final editor of a C-suite intelligence brief. Judge EVERY numbered bullet, in order, and return JSON only.
+
+For each bullet return {"n": <number>, "repeatOf": <number or null>, "soft": <true or false>}.
+
+repeatOf: set it when this bullet is about the SAME underlying event, announcement or deal as another bullet, even when worded differently, seen from another angle, or naming different people (for example "PM announces plan to abolish the Lords" and "Britain moves to scrap its upper house"). Keep the most specific bullet of the group (names, numbers, places) with repeatOf null, and point the others at it. Separate events in the same war, country or topic are NOT repeats: strikes on two different targets are two stories. If unsure, use null.
+
+soft: true when an executive tracking geopolitics, security, markets, government policy, energy and major business would not need it: fashion, celebrity, culture, lifestyle, human interest, consumer advice; one person's opinion, proposal or prediction with no decision or event behind it; local crime, shootings, trials or accidents without national significance. False for any military, security or civil-defence alert or warning (even a vague one), congressional or parliamentary action, notable resignations, government decisions and proposals, court rulings on national policy, protests with national impact, wars, mass-casualty events, terrorism, sanctions, markets, energy, and major company or AI-industry news. If unsure, use false.
+
+Return exactly: {"items":[{"n":1,"repeatOf":null,"soft":false}]} with one entry per bullet.
+
+BULLETS:
+${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '')}`).join('\n')}`;
+
+  try {
+    const model = getGenAI().getGenerativeModel({
+      model: config.gemini.reviewModel,
+      generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 4096 },
+    });
+    const result = await model.generateContent(prompt);
+    const { items } = JSON.parse(result.response.text());
+    const verdicts = new Map(items.map(item => [item.n, item]));
+
+    const drop = new Map(); // bullet number → reason
+    for (let n = 1; n <= storyIdx.length; n++) {
+      const { soft, repeatOf } = verdicts.get(n) || {};
+      if (soft === true) { drop.set(n, 'soft news'); continue; }
+      // Only drop a repeat if the bullet it points at really survives,
+      // or the story would vanish from the brief entirely.
+      const kept = verdicts.get(repeatOf);
+      if (repeatOf !== n && kept && kept.soft !== true && !kept.repeatOf) drop.set(n, `repeat of #${repeatOf}`);
+    }
+    if (drop.size === 0) return briefText;
+    if (drop.size >= storyIdx.length) throw new Error('review would remove every story');
+
+    const dropLines = new Set();
+    for (const [n, reason] of drop) {
+      const i = storyIdx[n - 1];
+      dropLines.add(i);
+      console.log(`[${new Date().toISOString()}] Review dropped #${n} (${reason}): "${lines[i].trim().slice(0, 100)}"`);
+    }
+    return removeEmptyHeaders(lines.filter((_, i) => !dropLines.has(i))).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  } catch (err) {
+    console.error(`[gemini] Brief review skipped: ${err.message}`);
+    return briefText;
+  }
 }
 
 /**
@@ -314,7 +392,7 @@ function dedupeAgainstRecentBriefs(briefText, recentBriefs) {
   return remaining.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function buildPrompt({ allTweets, currentUtcDatetime, recentBriefs = [] }) {
+function buildPrompt({ allTweets, currentUtcDatetime, recentBriefs = [], backup = false }) {
   const numberedTweets = allTweets
     .map((t, i) => {
       const author = (typeof t.author === 'object' ? t.author?.userName : t.author) || 'unknown';
@@ -351,7 +429,8 @@ Exclusions (discard BEFORE organising — must not appear anywhere):
 - ENTERTAINMENT: celebrities, musicians, actors, awards, viral videos, reality TV, feuds
 - LIFESTYLE: home living, parenting, wellness, personal finance tips, food
 - CONSPIRACY / MISINFORMATION: flat-earth, hoax stories, staged-event claims
-- LOW-SIGNAL POLITICS: public reactions, family interest stories, opinion pieces without policy substance. POLITICS items must involve confirmed government policy, official appointments/dismissals, legislation, or election results.
+${backup ? `- SOFT NEWS: fashion, arts, museums, royals, human interest, science curiosities, consumer advice, opinion columns and explainers, and local crime or accidents without national significance
+` : ''}- LOW-SIGNAL POLITICS: public reactions, family interest stories, opinion pieces without policy substance. POLITICS items must involve confirmed government policy, official appointments/dismissals, legislation, or election results.
 Only geopolitical, economic, security, or policy-relevant content proceeds to the output.
 
 Category guidance:
@@ -386,6 +465,7 @@ ${numberedTweets}`;
 
 module.exports = {
   generateBrief,
+  reviewBrief,
   buildPrompt,
   buildDeduplicationSection,
   verifyCitations,

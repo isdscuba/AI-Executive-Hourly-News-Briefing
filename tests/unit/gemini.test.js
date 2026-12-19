@@ -348,3 +348,60 @@ describe('reworded duplicates and empty URGENT header (2026-10-20 review)', () =
     expect(verifyCitations(raw, tweets)).toContain('🚨 URGENT DEVELOPMENTS:');
   });
 });
+
+describe('reviewBrief (backup feeds)', () => {
+  const { reviewBrief, buildPrompt, generateBrief } = require('../../src/gemini');
+  const BRIEF = [
+    '🚨 URGENT DEVELOPMENTS:', '', '🚨 Ships hit by drones off Romania.', '',
+    '🏛️ POLITICS:', '* PM Burnham plans to abolish the House of Lords.', '* Britain moves to scrap its upper house.', '',
+    '🚗 TECHNOLOGY:', '* Fashion brands urged to disclose AI models.',
+  ].join('\n');
+  const reply = items => mockGenerateContent.mockResolvedValueOnce({ response: { text: () => JSON.stringify({ items }) } });
+  const ok = n => ({ n, repeatOf: null, soft: false });
+
+  beforeEach(() => {
+    mockGenerateContent.mockReset();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('drops repeats and soft news, and any header left empty', async () => {
+    reply([ok(1), ok(2), { n: 3, repeatOf: 2, soft: false }, { n: 4, repeatOf: null, soft: true }]);
+    const out = await reviewBrief(BRIEF);
+    expect(out).toContain('Burnham');
+    expect(out).not.toContain('upper house');
+    expect(out).not.toContain('TECHNOLOGY');
+    expect(out).toContain('🚨 Ships hit by drones off Romania.');
+  });
+
+  it('never removes a story whose kept copy would not survive', async () => {
+    reply([ok(1), { n: 2, repeatOf: 3, soft: false }, { n: 3, repeatOf: 2, soft: false }, { n: 4, repeatOf: 99, soft: false }]);
+    expect(await reviewBrief(BRIEF)).toBe(BRIEF);
+  });
+
+  it('returns the brief unchanged if the review fails or would remove everything', async () => {
+    mockGenerateContent.mockRejectedValueOnce(new Error('503'));
+    expect(await reviewBrief(BRIEF)).toBe(BRIEF);
+    mockGenerateContent.mockResolvedValueOnce({ response: { text: () => 'not json' } });
+    expect(await reviewBrief(BRIEF)).toBe(BRIEF);
+    reply([1, 2, 3, 4].map(n => ({ n, repeatOf: null, soft: true })));
+    expect(await reviewBrief(BRIEF)).toBe(BRIEF);
+  });
+
+  it('removes the leftover heading when the model writes its brief twice', async () => {
+    const once = 'KEY INTELLIGENCE:\n\n🛡️ SECURITY\n\n* Romanian jet downs a drone over its airspace.';
+    mockGenerateContent.mockResolvedValue({ response: { text: () => `${once}\n\n${once}` } });
+    const out = await generateBrief({ tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] });
+    expect(out.match(/KEY INTELLIGENCE/g)).toHaveLength(1);
+  });
+
+  it('only runs, and only adds the soft-news rule, for backup briefs', async () => {
+    const args = { allTweets: [], currentUtcDatetime: 'now' };
+    expect(buildPrompt(args)).not.toContain('SOFT NEWS');
+    expect(buildPrompt({ ...args, backup: true })).toContain('SOFT NEWS');
+    mockGenerateContent.mockResolvedValue({ response: { text: () => '' } });
+    await generateBrief({ tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] });
+    expect(mockGenerateContent).toHaveBeenCalledTimes(1);
+  });
+});
