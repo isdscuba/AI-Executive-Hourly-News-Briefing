@@ -145,7 +145,7 @@ function recordSentBrief(text, messageId) {
  */
 /**
  * Human-readable cause when all Twitter batches came back empty, e.g.
- * "Twitter API (twitterapi.io) provider error: HTTP 503 (10x)". Falls back to
+ * "Twitter API (twitterapis.com) provider error: HTTP 503 (10x)". Falls back to
  * the generic message if there were no recorded errors (API really returned nothing).
  */
 function describeFetchFailure() {
@@ -155,7 +155,7 @@ function describeFetchFailure() {
   for (const e of errs) counts[e] = (counts[e] || 0) + 1;
   const parts = Object.entries(counts).map(([k, n]) => `${k} (${n}x)`).join(', ');
   const is5xx = errs.some(e => /^HTTP 5\d\d/.test(e));
-  return `Twitter API (twitterapi.io) ${is5xx ? 'provider error — server down/unavailable' : 'request failed'}: ${parts}`;
+  return `Twitter API (twitterapis.com) ${is5xx ? 'provider error — server down/unavailable' : 'request failed'}: ${parts}`;
 }
 
 async function runBriefingPipeline({ isOpeningBrief = false } = {}) {

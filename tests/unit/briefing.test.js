@@ -335,7 +335,7 @@ describe('runBriefingPipeline — zero-tweet alert names the cause', () => {
     getFetchErrors.mockReturnValue(['HTTP 503', 'HTTP 503', 'HTTP 503']);
     await runBriefingPipeline();
     const msg = sendTelegram.mock.calls[0][0];
-    expect(msg).toMatch(/twitterapi\.io\) provider error/);
+    expect(msg).toMatch(/twitterapis\.com\) provider error/);
     expect(msg).toContain('HTTP 503 (3x)');
     expect(generateBrief).not.toHaveBeenCalled();
   });

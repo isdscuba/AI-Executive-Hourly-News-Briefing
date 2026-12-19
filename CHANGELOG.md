@@ -16,5 +16,11 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+### Changed
+- Tweet source switched from twitterapi.io (permanently shut down 2026-12-19) to TwitterAPIs (twitterapis.com)
+
+### Fixed
+- Batches now follow pagination (up to 5 pages); previously anything past the first 20 tweets was silently dropped
+
 ### Added
 - Initial GitHub repository setup

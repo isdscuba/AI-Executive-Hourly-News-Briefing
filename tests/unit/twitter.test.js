@@ -1,13 +1,13 @@
 'use strict';
 
-const { fetchAllTweets, formatSinceTimestamp, buildQuery } = require('../../src/twitter');
+const { fetchAllTweets, getFetchErrors, formatSinceTimestamp, buildQuery } = require('../../src/twitter');
 const config = require('../../src/config');
 
 // Mock config to control batch accounts and keys
 jest.mock('../../src/config', () => ({
   twitter: {
     apiKey: 'test-api-key',
-    apiBase: 'https://api.twitterapi.io/twitter/tweet/advanced_search',
+    apiBase: 'https://api.twitterapis.com/twitter/tweet/advanced_search',
     batches: [
       ['acc1a', 'acc1b'],
       ['acc2a', 'acc2b'],
@@ -20,58 +20,30 @@ jest.mock('../../src/config', () => ({
 }));
 
 describe('formatSinceTimestamp', () => {
-  it('formats a Date as YYYY-MM-DD_HH:mm:ss_UTC', () => {
-    const date = new Date('2026-03-31T18:00:00.000Z');
-    expect(formatSinceTimestamp(date)).toBe('2026-03-31_18:00:00_UTC');
-  });
-
-  it('pads single-digit months and days', () => {
-    const date = new Date('2026-01-05T09:07:03.000Z');
-    expect(formatSinceTimestamp(date)).toBe('2026-01-05_09:07:03_UTC');
-  });
-
-  it('handles hour rollover correctly (01:00 UTC → 00:00 UTC same day)', () => {
-    const since = new Date('2026-03-31T01:00:00.000Z');
-    // 1 hour before 01:00 UTC = 00:00 UTC same day
-    const oneHourBefore = new Date(since.getTime() - 3_600_000);
-    expect(formatSinceTimestamp(oneHourBefore)).toBe('2026-03-31_00:00:00_UTC');
-  });
-
-  it('handles day rollover correctly (00:30 UTC → 23:30 UTC previous day)', () => {
-    const since = new Date('2026-03-31T00:30:00.000Z');
-    const oneHourBefore = new Date(since.getTime() - 3_600_000);
-    expect(formatSinceTimestamp(oneHourBefore)).toBe('2026-03-30_23:30:00_UTC');
-  });
-
-  it('uses UTC methods (not local time methods)', () => {
-    // Create a date that is 23:00 UTC but would be a different hour in ET
-    const date = new Date('2026-03-31T23:00:00.000Z');
-    const result = formatSinceTimestamp(date);
-    expect(result).toBe('2026-03-31_23:00:00_UTC');
-    // If local time were used (ET = UTC-4 in EDT), hour would be 19, not 23
-    expect(result).not.toMatch(/_19:/);
+  it('formats a Date as whole Unix epoch seconds', () => {
+    expect(formatSinceTimestamp(new Date('2026-03-31T18:00:00.999Z'))).toBe('1774980000');
   });
 });
 
 describe('buildQuery', () => {
   it('builds a query with OR-joined from: clauses', () => {
-    const q = buildQuery(['acc1', 'acc2', 'acc3'], '2026-03-31_18:00:00_UTC');
-    expect(q).toBe('(from:acc1 OR from:acc2 OR from:acc3) lang:en since:2026-03-31_18:00:00_UTC');
+    const q = buildQuery(['acc1', 'acc2', 'acc3'], '1774980000');
+    expect(q).toBe('(from:acc1 OR from:acc2 OR from:acc3) lang:en since_time:1774980000');
   });
 
   it('includes lang:en', () => {
-    const q = buildQuery(['acc1'], '2026-01-01_00:00:00_UTC');
+    const q = buildQuery(['acc1'], '1774980000');
     expect(q).toContain('lang:en');
   });
 
   it('includes the since timestamp', () => {
-    const since = '2026-03-31_12:00:00_UTC';
+    const since = '1774980000';
     const q = buildQuery(['acc1'], since);
-    expect(q).toContain(`since:${since}`);
+    expect(q).toContain(`since_time:${since}`);
   });
 
   it('wraps the from clause in parentheses', () => {
-    const q = buildQuery(['acc1', 'acc2'], '2026-01-01_00:00:00_UTC');
+    const q = buildQuery(['acc1', 'acc2'], '1774980000');
     expect(q).toMatch(/^\(from:/);
   });
 });
@@ -105,13 +77,13 @@ describe('fetchAllTweets', () => {
     expect(result).toHaveProperty('tweets5');
   });
 
-  it('sends x-api-key header', async () => {
+  it('sends the API key as a bearer token', async () => {
     fetchMock.mockResponse(JSON.stringify({ tweets: [] }));
     await fetchAllTweets();
     const calls = fetchMock.mock.calls;
     expect(calls.length).toBe(5);
     calls.forEach(([, options]) => {
-      expect(options.headers['x-api-key']).toBe('test-api-key');
+      expect(options.headers['Authorization']).toBe('Bearer test-api-key');
     });
   });
 
@@ -123,11 +95,11 @@ describe('fetchAllTweets', () => {
     });
   });
 
-  it('calls the correct twitterapi.io endpoint', async () => {
+  it('calls the correct TwitterAPIs endpoint', async () => {
     fetchMock.mockResponse(JSON.stringify({ tweets: [] }));
     await fetchAllTweets();
     fetchMock.mock.calls.forEach(([url]) => {
-      expect(url).toContain('api.twitterapi.io/twitter/tweet/advanced_search');
+      expect(url).toContain('api.twitterapis.com/twitter/tweet/advanced_search');
     });
   });
 
@@ -138,7 +110,7 @@ describe('fetchAllTweets', () => {
   });
 
   it('returns tweets array from a successful response', async () => {
-    const mockTweets = [{ id: '1', text: 'hello', createdAt: '2026-01-01T00:00:00Z', author: { userName: 'user1' } }];
+    const mockTweets = [{ id: '1', text: 'hello', created_at: 'Thu Jan 01 00:00:00 +0000 2026', author: { username: 'user1' } }];
     fetchMock.mockResponse(JSON.stringify({ tweets: mockTweets }));
     const result = await fetchAllTweets();
     expect(result.tweets1).toEqual(mockTweets);
@@ -181,11 +153,11 @@ describe('fetchAllTweets', () => {
     expect(result.tweets5).toEqual([]);
   });
 
-  it('includes queryType=Latest in the request URL', async () => {
+  it('includes product=Latest in the request URL', async () => {
     fetchMock.mockResponse(JSON.stringify({ tweets: [] }));
     await fetchAllTweets();
     fetchMock.mock.calls.forEach(([url]) => {
-      expect(url).toContain('queryType=Latest');
+      expect(url).toContain('product=Latest');
     });
   });
 
@@ -195,5 +167,48 @@ describe('fetchAllTweets', () => {
     fetchMock.mock.calls.forEach(([url]) => {
       expect(decodeURIComponent(url)).toContain('lang:en');
     });
+  });
+
+  describe('pagination', () => {
+    const page = (id, extra = {}) => JSON.stringify({ tweets: [{ id }], ...extra });
+    // Only batch 1 (acc1a) has tweets, so pages can be keyed off the cursor.
+    const serve = pages => fetchMock.mockResponse(async req => {
+      const { searchParams } = new URL(req.url);
+      if (!searchParams.get('query').includes('from:acc1a')) return JSON.stringify({ tweets: [] });
+      return pages(searchParams.get('cursor'));
+    });
+
+    it('follows next_cursor until has_more is false', async () => {
+      serve(c => (c ? page('2', { next_cursor: 'zz', has_more: false }) : page('1', { next_cursor: 'c2', has_more: true })));
+      const { tweets1 } = await fetchAllTweets();
+      expect(tweets1.map(t => t.id)).toEqual(['1', '2']);
+      expect(fetchMock.mock.calls).toHaveLength(6);
+    });
+
+    it('stops on an empty page even if it carries a cursor', async () => {
+      serve(c => (c ? JSON.stringify({ tweets: [], next_cursor: 'more' }) : page('1', { next_cursor: 'c2' })));
+      expect((await fetchAllTweets()).tweets1).toHaveLength(1);
+      expect(fetchMock.mock.calls).toHaveLength(6);
+    });
+
+    it('stops at maxPages', async () => {
+      config.twitter.maxPages = 3;
+      serve(() => page('x', { next_cursor: 'again', has_more: true }));
+      const { tweets1 } = await fetchAllTweets();
+      delete config.twitter.maxPages;
+      expect(tweets1).toHaveLength(3);
+    });
+
+    it('keeps earlier pages when a later page fails', async () => {
+      serve(c => (c ? { status: 503, body: '{}' } : page('1', { next_cursor: 'c2', has_more: true })));
+      expect((await fetchAllTweets()).tweets1.map(t => t.id)).toEqual(['1']);
+      expect(getFetchErrors()).toEqual(['HTTP 503']);
+    });
+  });
+
+  it('names an exhausted balance in the recorded errors', async () => {
+    fetchMock.mockResponse('{}', { status: 402 });
+    await fetchAllTweets();
+    expect(getFetchErrors()[0]).toBe('HTTP 402 out of credits');
   });
 });

@@ -3,17 +3,11 @@
 const config = require('./config');
 
 /**
- * Formats a Date object as YYYY-MM-DD_HH:mm:ss_UTC
- * Uses getUTC* methods — critical, Mac Mini runs in ET not UTC.
+ * Formats a Date as Unix epoch seconds for the since_time: operator.
+ * Epoch is timezone-free. (since: only takes whole UTC dates on TwitterAPIs.)
  */
 function formatSinceTimestamp(date) {
-  const yyyy = date.getUTCFullYear();
-  const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(date.getUTCDate()).padStart(2, '0');
-  const hh = String(date.getUTCHours()).padStart(2, '0');
-  const min = String(date.getUTCMinutes()).padStart(2, '0');
-  const ss = String(date.getUTCSeconds()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}_${hh}:${min}:${ss}_UTC`;
+  return String(Math.floor(date.getTime() / 1000));
 }
 
 /**
@@ -21,22 +15,27 @@ function formatSinceTimestamp(date) {
  */
 function buildQuery(accounts, sinceTimestamp) {
   const fromClause = accounts.map(a => `from:${a}`).join(' OR ');
-  return `(${fromClause}) lang:en since:${sinceTimestamp}`;
+  return `(${fromClause}) lang:en since_time:${sinceTimestamp}`;
 }
 
-/**
- * Fetches tweets for a single batch. Returns data.tweets array or [] on any error.
- */
 // Failure reasons from the most recent fetchAllTweets() call (e.g. "HTTP 503"),
 // so the pipeline can say WHY it got nothing instead of a generic message.
 let fetchErrors = [];
 function getFetchErrors() { return fetchErrors.slice(); }
 
-async function fetchBatchOnce(accounts, sinceTimestamp) {
-  const query = buildQuery(accounts, sinceTimestamp);
+const STATUS_HINTS = { 401: ' bad API key', 402: ' out of credits' };
+
+/**
+ * Fetches one page (~20 tweets) of search results.
+ * Returns { tweets, nextCursor }, or null on a transient failure the caller may retry.
+ * A permanent failure returns an empty final page.
+ */
+async function fetchPageOnce(query, cursor) {
+  const lastPage = { tweets: [], nextCursor: null };
   const url = new URL(config.twitter.apiBase);
-  url.searchParams.set('queryType', 'Latest');
+  url.searchParams.set('product', 'Latest');
   url.searchParams.set('query', query);
+  if (cursor) url.searchParams.set('cursor', cursor);
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), config.twitter.timeoutMs);
@@ -45,35 +44,40 @@ async function fetchBatchOnce(accounts, sinceTimestamp) {
     const response = await fetch(url.toString(), {
       signal: controller.signal,
       headers: {
-        'x-api-key': config.twitter.apiKey,
+        'Authorization': `Bearer ${config.twitter.apiKey}`,
         'Accept-Encoding': 'gzip',
       },
     });
-    clearTimeout(timeoutId);
 
     if (!response.ok) {
-      console.error(`[twitter] Batch fetch failed: HTTP ${response.status}`);
-      fetchErrors.push(`HTTP ${response.status}`);
-      return response.status >= 500 || response.status === 429 ? null : [];
+      const reason = `HTTP ${response.status}${STATUS_HINTS[response.status] || ''}`;
+      console.error(`[twitter] Batch fetch failed: ${reason}`);
+      fetchErrors.push(reason);
+      return response.status >= 500 || response.status === 429 ? null : lastPage;
     }
 
     const json = await response.json();
-    // API returns { tweets: [...] } at top level (not nested under data)
     if (!Array.isArray(json?.tweets)) {
       console.error(`[twitter] Unexpected response (no tweets array):`, JSON.stringify(json).slice(0, 400));
-      return [];
+      fetchErrors.push('unexpected response format');
+      return lastPage;
     }
-    return json.tweets;
+    if (json.incomplete) {
+      console.error(`[twitter] Page may be missing tweets: ${json.incomplete_reason || 'incomplete'}`);
+    }
+    const hasMore = json.tweets.length > 0 && json.has_more !== false;
+    return { tweets: json.tweets, nextCursor: hasMore ? json.next_cursor || null : null };
   } catch (err) {
-    clearTimeout(timeoutId);
     if (err.name === 'AbortError') {
-      console.error('[twitter] Batch timed out after 300s');
+      console.error(`[twitter] Batch timed out after ${config.twitter.timeoutMs / 1000}s`);
       fetchErrors.push('timeout');
     } else {
       console.error('[twitter] Batch fetch error:', err.message);
       fetchErrors.push(`network error (${err.message})`);
     }
     return null; // transient (timeout/network) — caller may retry
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -81,13 +85,32 @@ async function fetchBatchOnce(accounts, sinceTimestamp) {
  * Retries transient failures (5xx, 429, timeouts, network errors) with backoff.
  * A 503 outage at 5pm ET on 2026-12-18 skipped a brief because there was no retry.
  */
-async function fetchBatch(accounts, sinceTimestamp, delays = config.twitter.retryDelaysMs || [0, 5_000, 15_000, 45_000]) {
+async function fetchPage(query, cursor, delays = config.twitter.retryDelaysMs || [0, 5_000, 15_000, 45_000]) {
   for (const d of delays) {
     if (d) await new Promise(r => setTimeout(r, d));
-    const result = await fetchBatchOnce(accounts, sinceTimestamp);
-    if (result !== null) return result;
+    const page = await fetchPageOnce(query, cursor);
+    if (page !== null) return page;
   }
-  return [];
+  return { tweets: [], nextCursor: null };
+}
+
+/**
+ * Fetches every tweet for a batch, following cursors up to config.twitter.maxPages.
+ * If a later page fails, the pages already fetched are kept.
+ */
+async function fetchBatch(accounts, sinceTimestamp) {
+  const query = buildQuery(accounts, sinceTimestamp);
+  const maxPages = config.twitter.maxPages || 5;
+  const tweets = [];
+  let cursor = null;
+  for (let page = 0; page < maxPages; page++) {
+    const result = await fetchPage(query, cursor);
+    tweets.push(...result.tweets);
+    cursor = result.nextCursor;
+    if (!cursor) return tweets;
+  }
+  console.error(`[twitter] Batch hit the ${maxPages}-page limit (${tweets.length} tweets); older tweets skipped`);
+  return tweets;
 }
 
 /**

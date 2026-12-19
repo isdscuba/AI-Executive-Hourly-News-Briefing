@@ -2,10 +2,10 @@
   {
     "id": "1234567890123456789",
     "text": "BREAKING: Israeli forces strike Hezbollah command center in southern Lebanon",
-    "createdAt": "2026-03-31T18:30:00.000Z",
+    "created_at": "2026-03-31T18:30:00.000Z",
     "author": {
       "id": "987654321",
-      "userName": "IntelCrab",
+      "username": "IntelCrab",
       "name": "Intel Crab",
       "followers": 450000,
       "following": 1200,
@@ -18,26 +18,26 @@
       "isVerified": true,
       "isBlueVerified": true
     },
-    "likeCount": 2340,
-    "retweetCount": 891,
-    "viewCount": 450000,
-    "bookmarkCount": 234,
+    "favorite_count": 2340,
+    "retweet_count": 891,
+    "view_count": 450000,
+    "bookmark_count": 234,
     "source": "Twitter Web App",
-    "conversationId": "1234567890123456789",
-    "inReplyToId": null,
-    "displayTextRange": [0, 75],
+    "conversation_id": "1234567890123456789",
+    "in_reply_to_status_id": null,
+    "display_text_range": [0, 75],
     "entities": {
       "urls": [
         {
           "url": "https://t.co/abc123",
-          "expandedUrl": "https://example.com/article",
-          "displayUrl": "example.com/article"
+          "expanded_url": "https://example.com/article",
+          "display_url": "example.com/article"
         }
       ],
       "hashtags": [],
       "media": []
     },
-    "extendedEntities": {
+    "extended_entities": {
       "media": []
     },
     "card": {
@@ -53,10 +53,10 @@
   {
     "id": "1234567890123456790",
     "text": "S&P 500 futures down 0.8% as markets react to geopolitical tensions in Middle East",
-    "createdAt": "2026-03-31T18:45:00.000Z",
+    "created_at": "2026-03-31T18:45:00.000Z",
     "author": {
       "id": "111222333",
-      "userName": "FinancialJuice",
+      "username": "FinancialJuice",
       "name": "FinancialJuice",
       "followers": 380000,
       "following": 500,
@@ -69,30 +69,30 @@
       "isVerified": false,
       "isBlueVerified": true
     },
-    "likeCount": 567,
-    "retweetCount": 213,
-    "viewCount": 89000,
-    "bookmarkCount": 78,
+    "favorite_count": 567,
+    "retweet_count": 213,
+    "view_count": 89000,
+    "bookmark_count": 78,
     "source": "TweetDeck",
-    "conversationId": "1234567890123456790",
-    "inReplyToId": null,
-    "displayTextRange": [0, 83],
+    "conversation_id": "1234567890123456790",
+    "in_reply_to_status_id": null,
+    "display_text_range": [0, 83],
     "entities": {
       "urls": [],
       "hashtags": [{"text": "SP500"}, {"text": "Markets"}],
       "media": []
     },
-    "extendedEntities": null,
+    "extended_entities": null,
     "card": null,
     "quoted_tweet": null
   },
   {
     "id": "1234567890123456791",
     "text": "Reports indicate North Korea test-fired ballistic missile into Sea of Japan",
-    "createdAt": "2026-03-31T18:55:00.000Z",
+    "created_at": "2026-03-31T18:55:00.000Z",
     "author": {
       "id": "444555666",
-      "userName": "sentdefender",
+      "username": "sentdefender",
       "name": "Sentinel Defense",
       "followers": 210000,
       "following": 890,
@@ -105,20 +105,20 @@
       "isVerified": false,
       "isBlueVerified": false
     },
-    "likeCount": 1890,
-    "retweetCount": 634,
-    "viewCount": 320000,
-    "bookmarkCount": 445,
+    "favorite_count": 1890,
+    "retweet_count": 634,
+    "view_count": 320000,
+    "bookmark_count": 445,
     "source": "Twitter for iPhone",
-    "conversationId": "1234567890123456791",
-    "inReplyToId": null,
-    "displayTextRange": [0, 74],
+    "conversation_id": "1234567890123456791",
+    "in_reply_to_status_id": null,
+    "display_text_range": [0, 74],
     "entities": {
       "urls": [],
       "hashtags": [],
       "media": []
     },
-    "extendedEntities": null,
+    "extended_entities": null,
     "card": null,
     "quoted_tweet": null
   }

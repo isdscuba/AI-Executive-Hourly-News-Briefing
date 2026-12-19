@@ -5,7 +5,7 @@ const rawFixture = require('../fixtures/sample-tweets-raw.json');
 const strippedFixture = require('../fixtures/sample-tweets-stripped.json');
 
 describe('stripTweets', () => {
-  it('extracts text, createdAt, author.userName, id, and url from a valid tweet', () => {
+  it('extracts text, createdAt, author.username, id, and url from a valid tweet', () => {
     const result = stripTweets(rawFixture);
     expect(result).toEqual(strippedFixture);
   });
@@ -38,19 +38,19 @@ describe('stripTweets', () => {
   });
 
   it('falls back to "unknown" when author is missing entirely', () => {
-    const tweet = { text: 'test', createdAt: '2026-01-01T00:00:00Z' };
+    const tweet = { text: 'test', created_at: '2026-01-01T00:00:00Z' };
     const result = stripTweets([tweet]);
     expect(result[0].author).toBe('unknown');
   });
 
-  it('falls back to "unknown" when author.userName is undefined', () => {
-    const tweet = { text: 'test', createdAt: '2026-01-01T00:00:00Z', author: { name: 'Full Name' } };
+  it('falls back to "unknown" when author.username is undefined', () => {
+    const tweet = { text: 'test', created_at: '2026-01-01T00:00:00Z', author: { name: 'Full Name' } };
     const result = stripTweets([tweet]);
     expect(result[0].author).toBe('unknown');
   });
 
-  it('uses author.userName when present', () => {
-    const tweet = { text: 'test', createdAt: '2026-01-01T00:00:00Z', author: { userName: 'testUser', name: 'Test User' } };
+  it('uses author.username when present', () => {
+    const tweet = { text: 'test', created_at: '2026-01-01T00:00:00Z', author: { username: 'testUser', name: 'Test User' } };
     const result = stripTweets([tweet]);
     expect(result[0].author).toBe('testUser');
   });
@@ -60,20 +60,20 @@ describe('stripTweets', () => {
     result.forEach(tweet => {
       expect(tweet).toHaveProperty('id');
       expect(tweet).toHaveProperty('url');
-      expect(tweet).not.toHaveProperty('likeCount');
-      expect(tweet).not.toHaveProperty('retweetCount');
-      expect(tweet).not.toHaveProperty('viewCount');
-      expect(tweet).not.toHaveProperty('bookmarkCount');
+      expect(tweet).not.toHaveProperty('favorite_count');
+      expect(tweet).not.toHaveProperty('retweet_count');
+      expect(tweet).not.toHaveProperty('view_count');
+      expect(tweet).not.toHaveProperty('bookmark_count');
       expect(tweet).not.toHaveProperty('entities');
-      expect(tweet).not.toHaveProperty('extendedEntities');
+      expect(tweet).not.toHaveProperty('extended_entities');
       expect(tweet).not.toHaveProperty('card');
       expect(tweet).not.toHaveProperty('quoted_tweet');
       expect(tweet).not.toHaveProperty('source');
-      expect(tweet).not.toHaveProperty('conversationId');
+      expect(tweet).not.toHaveProperty('conversation_id');
     });
   });
 
-  it('extracts the first resolved entities.urls[].expandedUrl as url', () => {
+  it('extracts the first resolved entities.urls[].expanded_url as url', () => {
     const result = stripTweets(rawFixture);
     expect(result[0].url).toBe('https://example.com/article');
   });
@@ -84,15 +84,15 @@ describe('stripTweets', () => {
   });
 
   it('returns id: null when a tweet has no id', () => {
-    const tweet = { text: 'test', createdAt: '2026-01-01T00:00:00Z' };
+    const tweet = { text: 'test', created_at: '2026-01-01T00:00:00Z' };
     const result = stripTweets([tweet]);
     expect(result[0].id).toBeNull();
   });
 
   it('handles an array with mixed valid and invalid tweet shapes', () => {
     const mixed = [
-      { text: 'valid', createdAt: '2026-01-01T00:00:00Z', author: { userName: 'user1' } },
-      { createdAt: '2026-01-01T00:00:00Z', author: { userName: 'user2' } }, // missing text
+      { text: 'valid', created_at: '2026-01-01T00:00:00Z', author: { username: 'user1' } },
+      { created_at: '2026-01-01T00:00:00Z', author: { username: 'user2' } }, // missing text
       null, // null entry — will produce { text: undefined, createdAt: undefined, author: 'unknown' }
     ];
     const result = stripTweets(mixed);

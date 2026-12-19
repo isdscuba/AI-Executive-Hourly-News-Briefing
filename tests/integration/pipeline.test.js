@@ -9,7 +9,7 @@ jest.mock('@google/generative-ai', () => ({
 jest.mock('../../src/config', () => ({
   twitter: {
     apiKey: 'test-key',
-    apiBase: 'https://api.twitterapi.io/twitter/tweet/advanced_search',
+    apiBase: 'https://api.twitterapis.com/twitter/tweet/advanced_search',
     batches: [['acc1'], ['acc2'], ['acc3'], ['acc4'], ['acc5']],
     timeoutMs: 300_000,
   },
@@ -64,7 +64,7 @@ describe('Full pipeline integration', () => {
     const [prompt] = mockGenerateContent.mock.calls[0];
     expect(prompt).toContain(strippedFixture[0].author);
     expect(prompt).not.toContain('profilePicture');
-    expect(prompt).not.toContain('likeCount');
+    expect(prompt).not.toContain('favorite_count');
   });
 
   it('includes previous brief in prompt when recentBriefs is set (story dedup)', async () => {

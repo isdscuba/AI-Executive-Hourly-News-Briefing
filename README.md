@@ -32,7 +32,7 @@ Keep batches balanced — the service waits for all 5 to finish before generatin
 
 ## Tech
 
-- **Twitter data**: [twitterapi.io](https://twitterapi.io) — a third-party Twitter API provider, not the official Twitter API. Cheaper and less restrictive for read-only use.
+- **Twitter data**: [TwitterAPIs](https://www.twitterapis.com) — a third-party Twitter API provider, not the official Twitter API. Cheaper and less restrictive for read-only use.
 - **AI summarization**: Gemini 2.5 Flash-Lite (`thinkingBudget=0` — fast, no extended reasoning)
 - **Delivery**: Telegram Bot API
 - **Scheduler**: `node-cron` running on the local machine
@@ -43,7 +43,7 @@ Keep batches balanced — the service waits for all 5 to finish before generatin
 ### 1. Prerequisites
 
 - Node.js 18+ on your Mac
-- A twitterapi.io account and API key
+- A TwitterAPIs (twitterapis.com) account and API key
 - A Gemini API key (Google AI Studio — free tier works)
 - A Telegram bot token and your chat ID
 
@@ -62,7 +62,7 @@ cp .env.example .env
 Fill in `.env`:
 
 ```
-TWITTER_API_KEY=       # from twitterapi.io dashboard
+TWITTER_API_KEY=       # from twitterapis.com dashboard
 GEMINI_API_KEY=        # from aistudio.google.com
 TELEGRAM_BOT_TOKEN=    # from @BotFather on Telegram
 TELEGRAM_CHAT_ID=      # from @userinfobot on Telegram
@@ -134,7 +134,7 @@ launchctl load ~/Library/LaunchAgents/com.exec-briefing.plist
 
 ```
 node-cron (schedule check)
-  → 5x twitterapi.io requests (parallel, last 1hr window)
+  → 5x TwitterAPIs searches (parallel, paginated, since last run)
   → strip to {text, createdAt, author}  ←  ~95% token reduction
   → load data/state.json (last 3 briefs + tweet sets, for dedup)
   → filter: timestamp filter → tweet-text dedup against last 3 runs

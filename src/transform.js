@@ -6,14 +6,14 @@
  * multiple accounts often share the same article with different commentary.
  */
 function extractPrimaryUrl(tweet) {
-  return tweet?.entities?.urls?.[0]?.expandedUrl ?? null;
+  return tweet?.entities?.urls?.[0]?.expanded_url ?? null;
 }
 
 /**
  * Strips a raw Twitter API tweet array down to only the fields
  * Gemini needs for intelligence analysis, plus id/url for local dedup.
  *
- * Input:  Raw data.tweets array from twitterapi.io (~3-5KB per tweet)
+ * Input:  Raw tweets array from TwitterAPIs (twitterapis.com)
  * Output: Minimal array of { text, createdAt, author, id, url } objects
  *
  * Expected reduction: ~95% token savings (178K → ~8K tokens)
@@ -23,8 +23,8 @@ function stripTweets(rawTweets) {
 
   return rawTweets.map(tweet => ({
     text: tweet?.text,
-    createdAt: tweet?.createdAt,
-    author: tweet?.author?.userName ?? 'unknown',
+    createdAt: tweet?.created_at,
+    author: tweet?.author?.username ?? 'unknown',
     id: tweet?.id ?? null,
     url: extractPrimaryUrl(tweet),
   }));

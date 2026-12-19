@@ -6,7 +6,7 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 const config = {
   twitter: {
     apiKey: process.env.TWITTER_API_KEY,
-    apiBase: process.env.TWITTER_API_BASE || 'https://api.twitterapi.io/twitter/tweet/advanced_search',
+    apiBase: process.env.TWITTER_API_BASE || 'https://api.twitterapis.com/twitter/tweet/advanced_search',
     // 5 account batches executed in parallel
     batches: [
       ['nexta_tv', 'zerohedge', 'lookner', 'ariehkovler', 'RonFilipkowski', 'maggieNYT', 'TreyYingst'],
@@ -15,6 +15,7 @@ const config = {
       ['EretzIsrael', 'gaza_report', 'Israel_Alma_org', 'IsraelRadar_com', 'rawsalerts', 'DanWilliams', 'Tendar', 'FinancialJuice', 'AvivaKlompas', 'BBCBreaking'],
       ['CNNBrk', 'Reuters', 'AP', 'WSJbreakingnews', 'AJEnglish'],
     ],
+    maxPages: 5, // per batch per run; ~20 tweets and $0.0008 per page
     timeoutMs: 300_000, // 300 seconds per request
   },
 
