@@ -16,6 +16,9 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+### Added
+- Free backup feeds (Bluesky, RSS, Telegram) used only when the Twitter fetch fails; briefs are headed `[BACKUP FEED]` and Twitter errors go to the log instead of Telegram
+
 ### Changed
 - Tweet source switched from twitterapi.io (permanently shut down 2026-12-19) to TwitterAPIs (twitterapis.com)
 

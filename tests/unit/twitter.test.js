@@ -1,6 +1,6 @@
 'use strict';
 
-const { fetchAllTweets, getFetchErrors, formatSinceTimestamp, buildQuery } = require('../../src/twitter');
+const { fetchAllTweets, getFetchErrors, getFailedBatchCount, formatSinceTimestamp, buildQuery } = require('../../src/twitter');
 const config = require('../../src/config');
 
 // Mock config to control batch accounts and keys
@@ -210,5 +210,18 @@ describe('fetchAllTweets', () => {
     fetchMock.mockResponse('{}', { status: 402 });
     await fetchAllTweets();
     expect(getFetchErrors()[0]).toBe('HTTP 402 out of credits');
+  });
+
+  it('counts only batches that failed after retries', async () => {
+    config.twitter.retryDelaysMs = [0, 0];
+    fetchMock.mockResponse(async req => {
+      const q = new URL(req.url).searchParams.get('query');
+      return q.includes('from:acc1a') ? { status: 503, body: '{}' } : JSON.stringify({ tweets: [] });
+    });
+    await fetchAllTweets();
+    expect(getFailedBatchCount()).toBe(1);
+    fetchMock.mockResponse(JSON.stringify({ tweets: [] }));
+    await fetchAllTweets();
+    expect(getFailedBatchCount()).toBe(0);
   });
 });

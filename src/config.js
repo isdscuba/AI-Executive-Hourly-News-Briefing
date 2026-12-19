@@ -19,6 +19,40 @@ const config = {
     timeoutMs: 300_000, // 300 seconds per request
   },
 
+  // Free sources used only when the Twitter fetch fails (see src/backupFeeds.js)
+  backupFeeds: {
+    timeoutMs: 20_000,
+    maxPerSource: 40, // newest items kept per source per run
+    sources: [
+      // Accounts from the Twitter batches that also publish elsewhere
+      { type: 'rss', author: 'FinancialJuice', source: 'https://www.financialjuice.com/feed.ashx?xy=rss' },
+      { type: 'rss', author: 'zerohedge', source: 'https://cms.zerohedge.com/fullrss2.xml' },
+      { type: 'bluesky', author: 'Reuters', source: 'reuters.com' },
+      { type: 'bluesky', author: 'AP', source: 'apnews.com' },
+      { type: 'bluesky', author: 'AJEnglish', source: 'aljazeera.com' },
+      { type: 'bluesky', author: 'WSJ', source: 'wsj.com' },
+      { type: 'bluesky', author: 'RonFilipkowski', source: 'ronfilipkowski.bsky.social' },
+      { type: 'bluesky', author: 'Tendar', source: 'tendar.bsky.social' },
+      { type: 'bluesky', author: 'bellingcat', source: 'bellingcat.com' },
+      { type: 'bluesky', author: 'WarSpotting', source: 'warspotting.bsky.social' },
+      // Unofficial mirror of @sentdefender's tweets; may lag or stop
+      { type: 'bluesky', author: 'sentdefender', source: 'sentdefenderx.bsky.social' },
+      { type: 'telegram', author: 'Osint613', source: 'Osint613' },
+      { type: 'rss', author: 'BBCNews', source: 'https://feeds.bbci.co.uk/news/rss.xml' },
+      { type: 'rss', author: 'BBCNews', source: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
+      // Extra outlets, backup only
+      { type: 'bluesky', author: 'CNN', source: 'cnn.com' },
+      { type: 'rss', author: 'SkyNews', source: 'https://feeds.skynews.com/feeds/rss/home.xml' },
+      { type: 'rss', author: 'SkyNews', source: 'https://feeds.skynews.com/feeds/rss/world.xml' },
+      { type: 'rss', author: 'FoxNews', source: 'https://moxie.foxnews.com/google-publisher/world.xml' },
+      { type: 'rss', author: 'FoxNews', source: 'https://moxie.foxnews.com/google-publisher/politics.xml' },
+      { type: 'bluesky', author: 'Guardian', source: 'theguardian.com' }, // UK + International
+      { type: 'bluesky', author: 'GuardianUS', source: 'us.theguardian.com' },
+      { type: 'bluesky', author: 'Politico', source: 'politico.com' },
+      { type: 'bluesky', author: 'PoliticoEurope', source: 'politico.eu' },
+    ],
+  },
+
   gemini: {
     apiKey: process.env.GEMINI_API_KEY,
     model: process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite',

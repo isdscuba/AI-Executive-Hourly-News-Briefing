@@ -23,15 +23,19 @@ function buildQuery(accounts, sinceTimestamp) {
 let fetchErrors = [];
 function getFetchErrors() { return fetchErrors.slice(); }
 
+// Batches in the most recent run that got nothing because of an error (after retries).
+let failedBatches = 0;
+function getFailedBatchCount() { return failedBatches; }
+
 const STATUS_HINTS = { 401: ' bad API key', 402: ' out of credits' };
 
 /**
  * Fetches one page (~20 tweets) of search results.
  * Returns { tweets, nextCursor }, or null on a transient failure the caller may retry.
- * A permanent failure returns an empty final page.
+ * A permanent failure returns an empty final page with failed: true.
  */
 async function fetchPageOnce(query, cursor) {
-  const lastPage = { tweets: [], nextCursor: null };
+  const failedPage = { tweets: [], nextCursor: null, failed: true };
   const url = new URL(config.twitter.apiBase);
   url.searchParams.set('product', 'Latest');
   url.searchParams.set('query', query);
@@ -53,14 +57,14 @@ async function fetchPageOnce(query, cursor) {
       const reason = `HTTP ${response.status}${STATUS_HINTS[response.status] || ''}`;
       console.error(`[twitter] Batch fetch failed: ${reason}`);
       fetchErrors.push(reason);
-      return response.status >= 500 || response.status === 429 ? null : lastPage;
+      return response.status >= 500 || response.status === 429 ? null : failedPage;
     }
 
     const json = await response.json();
     if (!Array.isArray(json?.tweets)) {
       console.error(`[twitter] Unexpected response (no tweets array):`, JSON.stringify(json).slice(0, 400));
       fetchErrors.push('unexpected response format');
-      return lastPage;
+      return failedPage;
     }
     if (json.incomplete) {
       console.error(`[twitter] Page may be missing tweets: ${json.incomplete_reason || 'incomplete'}`);
@@ -91,7 +95,7 @@ async function fetchPage(query, cursor, delays = config.twitter.retryDelaysMs ||
     const page = await fetchPageOnce(query, cursor);
     if (page !== null) return page;
   }
-  return { tweets: [], nextCursor: null };
+  return { tweets: [], nextCursor: null, failed: true };
 }
 
 /**
@@ -105,6 +109,7 @@ async function fetchBatch(accounts, sinceTimestamp) {
   let cursor = null;
   for (let page = 0; page < maxPages; page++) {
     const result = await fetchPage(query, cursor);
+    if (result.failed && page === 0) failedBatches++;
     tweets.push(...result.tweets);
     cursor = result.nextCursor;
     if (!cursor) return tweets;
@@ -123,6 +128,7 @@ async function fetchBatch(accounts, sinceTimestamp) {
  */
 async function fetchAllTweets(sinceIso = null) {
   fetchErrors = [];
+  failedBatches = 0;
   const since = sinceIso ? new Date(sinceIso) : new Date(Date.now() - 3_600_000);
   const sinceTimestamp = formatSinceTimestamp(since);
 
@@ -133,4 +139,4 @@ async function fetchAllTweets(sinceIso = null) {
   return { tweets1, tweets2, tweets3, tweets4, tweets5 };
 }
 
-module.exports = { fetchAllTweets, getFetchErrors, formatSinceTimestamp, buildQuery };
+module.exports = { fetchAllTweets, getFetchErrors, getFailedBatchCount, formatSinceTimestamp, buildQuery };

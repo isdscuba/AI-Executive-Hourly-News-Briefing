@@ -5,12 +5,14 @@ jest.mock('../../src/transform');
 jest.mock('../../src/state');
 jest.mock('../../src/gemini');
 jest.mock('../../src/telegram');
+jest.mock('../../src/backupFeeds');
 
 const { fetchAllTweets } = require('../../src/twitter');
 const { stripAllBatches } = require('../../src/transform');
 const { getState, saveState } = require('../../src/state');
 const { generateBrief } = require('../../src/gemini');
 const { sendTelegram } = require('../../src/telegram');
+const { fetchBackupFeeds } = require('../../src/backupFeeds');
 const { runBriefingPipeline, filterNewTweets, dedupeAgainstRecentTweets } = require('../../src/briefing');
 
 const MOCK_RAW = {
@@ -35,6 +37,7 @@ function setupHappyPath({ lastRunAt = null, recentBriefs = [], recentTweets = []
   generateBrief.mockResolvedValue(MOCK_BRIEF);
   sendTelegram.mockResolvedValue({ ok: true, result: { message_id: 42 } });
   saveState.mockImplementation(() => {});
+  fetchBackupFeeds.mockResolvedValue([]);
 }
 
 describe('filterNewTweets', () => {
@@ -326,23 +329,93 @@ describe('capBrief', () => {
   });
 });
 
-describe('runBriefingPipeline — zero-tweet alert names the cause', () => {
-  const { getFetchErrors } = require('../../src/twitter');
+describe('runBriefingPipeline — backup feeds', () => {
+  const { getFetchErrors, getFailedBatchCount } = require('../../src/twitter');
   const EMPTY = { tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] };
-  beforeEach(() => { setupHappyPath(); fetchAllTweets.mockResolvedValue(EMPTY); });
+  const item = (text, extra = {}) => ({ text, createdAt: new Date().toISOString(), author: 'Reuters', id: `at://${text}`, url: null, ...extra });
+  const sentToGemini = () => Object.values(generateBrief.mock.calls[0][0]).flat().map(t => t.text);
 
-  it('says provider 503 when the Twitter API returned 5xx', async () => {
-    getFetchErrors.mockReturnValue(['HTTP 503', 'HTTP 503', 'HTTP 503']);
+  beforeEach(() => {
+    setupHappyPath();
+    getFetchErrors.mockReturnValue([]);
+    getFailedBatchCount.mockReturnValue(0);
+    fetchBackupFeeds.mockResolvedValue([item('Backup story')]);
+  });
+  afterEach(() => getFailedBatchCount.mockReturnValue(0));
+
+  const twitterDown = () => {
+    fetchAllTweets.mockResolvedValue(EMPTY);
+    stripAllBatches.mockReturnValue({ ...EMPTY });
+    getFetchErrors.mockReturnValue(['HTTP 503']);
+    getFailedBatchCount.mockReturnValue(5);
+  };
+
+  it('is not used when every Twitter batch succeeds', async () => {
     await runBriefingPipeline();
-    const msg = sendTelegram.mock.calls[0][0];
-    expect(msg).toMatch(/twitterapis\.com\) provider error/);
-    expect(msg).toContain('HTTP 503 (3x)');
-    expect(generateBrief).not.toHaveBeenCalled();
+    expect(fetchBackupFeeds).not.toHaveBeenCalled();
+    expect(sendTelegram).toHaveBeenCalledWith(MOCK_BRIEF);
   });
 
-  it('falls back to generic message when no errors were recorded', async () => {
-    getFetchErrors.mockReturnValue([]);
+  it('replaces Twitter when it is down, sending one labelled brief and no error alert', async () => {
+    twitterDown();
     await runBriefingPipeline();
-    expect(sendTelegram.mock.calls[0][0]).toMatch(/returned 0 tweets/);
+    expect(sentToGemini()).toEqual(['Backup story']);
+    expect(sendTelegram).toHaveBeenCalledTimes(1);
+    expect(sendTelegram).toHaveBeenCalledWith(MOCK_BRIEF, { backup: true });
+    expect(saveState).toHaveBeenCalled();
+  });
+
+  it('supplements the tweets that did arrive when only some batches fail', async () => {
+    getFailedBatchCount.mockReturnValue(2);
+    await runBriefingPipeline();
+    expect(sentToGemini().sort()).toEqual(['Backup story', 'T1', 'T2']);
+  });
+
+  it('covers everything since the last sent brief, however long ago', async () => {
+    twitterDown();
+    const lastRunAt = new Date(Date.now() - 12 * 3_600_000).toISOString();
+    getState.mockReturnValue({ lastRunAt, recentBriefs: [], recentTweets: [] });
+    await runBriefingPipeline();
+    expect(fetchBackupFeeds).toHaveBeenCalledWith(lastRunAt);
+  });
+
+  it('applies the same id, URL, exact and near-duplicate rules against earlier tweets', async () => {
+    twitterDown();
+    const long = 'Ukrainian drones struck the Ilsky oil refinery in the Krasnodar region overnight causing a large fire that crews are still fighting';
+    getState.mockReturnValue({
+      lastRunAt: null,
+      recentBriefs: [],
+      recentTweets: [{ ...EMPTY, tweets1: [
+        item('seen by id', { id: 'same-id' }),
+        item('seen by url', { id: 'a', url: 'https://example.com/story' }),
+        item('Exact same headline here', { id: 'b' }),
+        item(long, { id: 'c' }),
+      ] }],
+    });
+    fetchBackupFeeds.mockResolvedValue([
+      item('different words one', { id: 'same-id' }),
+      item('different words two', { id: 'd', url: 'https://example.com/story?utm_source=bluesky' }),
+      item('Exact same headline here', { id: 'e' }),
+      item(`${long} today`, { id: 'f' }),
+      item('Genuinely new story', { id: 'g' }),
+    ]);
+    await runBriefingPipeline();
+    expect(sentToGemini()).toEqual(['Genuinely new story']);
+  });
+
+  it('passes recent briefs on, so stories already sent are excluded', async () => {
+    twitterDown();
+    getState.mockReturnValue({ lastRunAt: null, recentBriefs: ['* Old story.'], recentTweets: [] });
+    await runBriefingPipeline();
+    expect(generateBrief.mock.calls[0][1].recentBriefs).toEqual(['* Old story.']);
+  });
+
+  it('sends a short notice without Twitter error text when every source is empty', async () => {
+    twitterDown();
+    fetchBackupFeeds.mockResolvedValue([]);
+    await runBriefingPipeline();
+    expect(generateBrief).not.toHaveBeenCalled();
+    expect(sendTelegram).toHaveBeenCalledTimes(1);
+    expect(sendTelegram.mock.calls[0][0]).not.toMatch(/HTTP|Twitter/);
   });
 });

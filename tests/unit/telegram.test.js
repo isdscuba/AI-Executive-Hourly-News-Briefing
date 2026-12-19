@@ -52,6 +52,14 @@ describe('formatEasternTime', () => {
 });
 
 describe('sendTelegram', () => {
+  it('labels backup-feed briefs', async () => {
+    fetchMock.resetMocks();
+    fetchMock.mockResponseOnce(JSON.stringify({ ok: true }));
+    await sendTelegram('My brief', { backup: true });
+    const { text } = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(text).toMatch(/^\[BACKUP FEED\] INTEL BRIEF \| .+ ET\n\nMy brief$/);
+  });
+
   beforeEach(() => {
     fetchMock.resetMocks();
   });

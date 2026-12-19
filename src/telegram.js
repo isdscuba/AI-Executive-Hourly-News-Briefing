@@ -22,11 +22,14 @@ function formatEasternTime(date) {
  *   🐦 TWITTER INTEL BRIEF | {h:mm A ET}
  *
  *   {brief text, truncated to 3900 chars}
+ *
+ * Briefs that used the backup feeds are headed "[BACKUP FEED] INTEL BRIEF".
  */
-async function sendTelegram(briefText) {
+async function sendTelegram(briefText, { backup = false } = {}) {
   const time = formatEasternTime(new Date());
   const truncated = briefText.substring(0, 3900);
-  const message = `🐦 TWITTER INTEL BRIEF | ${time}\n\n${truncated}`;
+  const title = backup ? '[BACKUP FEED] INTEL BRIEF' : '🐦 TWITTER INTEL BRIEF';
+  const message = `${title} | ${time}\n\n${truncated}`;
 
   const url = `https://api.telegram.org/bot${config.telegram.botToken}/sendMessage`;
 

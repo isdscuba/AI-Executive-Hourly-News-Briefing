@@ -13,6 +13,7 @@ jest.mock('../../src/config', () => ({
     batches: [['acc1'], ['acc2'], ['acc3'], ['acc4'], ['acc5']],
     timeoutMs: 300_000,
   },
+  backupFeeds: { timeoutMs: 1000, maxPerSource: 40, sources: [{ type: 'rss', author: 'BBCNews', source: 'https://feeds.example/rss' }] },
   gemini: { apiKey: 'test-gemini-key', model: 'gemini-2.5-flash-lite' },
   telegram: { botToken: 'test-bot-token', chatId: '1304208404' },
   history: { maxEntries: 8 },
@@ -130,7 +131,7 @@ describe('Full pipeline integration', () => {
     expect(mockGenerateContent).not.toHaveBeenCalled();
   });
 
-  it('skips Gemini but still sends a zero-tweet health alert to Telegram when all batches are empty', async () => {
+  it('skips Gemini but still sends a notice to Telegram when Twitter and the backup feeds are empty', async () => {
     fetchMock.mockResponse(twitterResp([]));
     const { runBriefingPipeline } = require('../../src/briefing');
     await runBriefingPipeline();
@@ -138,7 +139,7 @@ describe('Full pipeline integration', () => {
     const telegramCalls = fetchMock.mock.calls.filter(([u]) => u.includes('telegram'));
     expect(telegramCalls).toHaveLength(1);
     const body = JSON.parse(telegramCalls[0][1].body);
-    expect(body.text).toContain('returned 0 tweets');
+    expect(body.text).toContain('No brief this run');
   });
 
   it('logs token reduction from raw to stripped', async () => {

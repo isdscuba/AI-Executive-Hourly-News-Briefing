@@ -33,6 +33,7 @@ Keep batches balanced — the service waits for all 5 to finish before generatin
 ## Tech
 
 - **Twitter data**: [TwitterAPIs](https://www.twitterapis.com) — a third-party Twitter API provider, not the official Twitter API. Cheaper and less restrictive for read-only use.
+- **Backup sources**: if any Twitter batch fails, free Bluesky, RSS and Telegram feeds (`backupFeeds` in `src/config.js`) fill in. Same filters and dedup; the brief is headed `[BACKUP FEED]`
 - **AI summarization**: Gemini 2.5 Flash-Lite (`thinkingBudget=0` — fast, no extended reasoning)
 - **Delivery**: Telegram Bot API
 - **Scheduler**: `node-cron` running on the local machine

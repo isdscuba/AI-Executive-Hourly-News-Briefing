@@ -3,7 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const { fetchAllTweets, getFetchErrors } = require('./twitter');
+const { fetchAllTweets, getFetchErrors, getFailedBatchCount } = require('./twitter');
+const { fetchBackupFeeds } = require('./backupFeeds');
 const { stripAllBatches } = require('./transform');
 const { getState, saveState } = require('./state');
 const { generateBrief } = require('./gemini');
@@ -144,7 +145,7 @@ function recordSentBrief(text, messageId) {
  *   instead of the last run timestamp. Used for the 6 AM weekday and 7 AM weekend briefs.
  */
 /**
- * Human-readable cause when all Twitter batches came back empty, e.g.
+ * Human-readable cause (for the log) when Twitter batches failed or came back empty, e.g.
  * "Twitter API (twitterapis.com) provider error: HTTP 503 (10x)". Falls back to
  * the generic message if there were no recorded errors (API really returned nothing).
  */
@@ -192,13 +193,6 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
   const rawTotal = rawCounts.reduce((a, b) => a + b, 0);
   log(`Batch 1: ${rawCounts[0]} | Batch 2: ${rawCounts[1]} | Batch 3: ${rawCounts[2]} | Batch 4: ${rawCounts[3]} | Batch 5: ${rawCounts[4]} | Total: ${rawTotal} tweets`);
 
-  if (rawTotal === 0) {
-    const reason = describeFetchFailure();
-    await sendTelegram(`⚠️ exec-news: ${reason} at ${new Date().toISOString()} — brief skipped; next run will cover the gap`).catch(e => log(`Health alert failed: ${e.message}`));
-    log('Zero raw tweets from API — skipping');
-    return;
-  }
-
   // Step 2: Strip to minimal fields (~95% token reduction)
   const rawBytes = Buffer.byteLength(JSON.stringify(rawBatches), 'utf8');
   const stripped = stripAllBatches(rawBatches);
@@ -210,6 +204,24 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
   // Opening brief: filter since midnight ET (ignore lastRunAt — we want all overnight news)
   // Normal run: filter since last run timestamp
   const filterSince = isOpeningBrief ? midnightEtUtc : lastRunAt;
+
+  // Step 3: If any Twitter batch failed (after retries), or Twitter returned
+  // nothing at all, add the free backup feeds to whatever did arrive. They join
+  // before filtering, so every filter and dedup rule below applies to them too.
+  const failedBatches = getFailedBatchCount() || 0;
+  const usingBackup = failedBatches > 0 || rawTotal === 0;
+  if (usingBackup) {
+    log(`${describeFetchFailure()} — ${failedBatches}/5 batches failed, using backup feeds`);
+    const backupSince = filterSince || new Date(Date.now() - 7_200_000).toISOString();
+    const backupItems = await fetchBackupFeeds(backupSince);
+    if (rawTotal === 0 && backupItems.length === 0) {
+      log('No items from Twitter or backup feeds — skipping');
+      await sendTelegram('⚠️ No brief this run: no news came back from any source. The next run will cover the gap.', { backup: true })
+        .catch(e => log(`Health alert failed: ${e.message}`));
+      return;
+    }
+    stripped.tweets1 = [...stripped.tweets1, ...backupItems];
+  }
   const timestampFiltered = filterNewTweets(stripped, filterSince);
 
   // Step 4b: Tweet-level dedup — exact + near-duplicate, against stored history
@@ -291,7 +303,7 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
   for (let i = 0; i < tgDelays.length; i++) {
     if (tgDelays[i] > 0) await sleep(tgDelays[i]);
     try {
-      const tgResult = await sendTelegram(cappedBrief);
+      const tgResult = await (usingBackup ? sendTelegram(cappedBrief, { backup: true }) : sendTelegram(cappedBrief));
       log(`Telegram OK (message_id: ${tgResult?.result?.message_id})`);
       recordSentBrief(cappedBrief, tgResult?.result?.message_id);
       sent = true;
