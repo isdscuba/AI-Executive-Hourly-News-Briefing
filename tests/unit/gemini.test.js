@@ -628,6 +628,13 @@ describe('repeats from earlier days and joined stories (2026-12-20)', () => {
     expect(await reviewBrief(brief, [], days)).toContain('veto');
   });
 
+  it('keeps a new attack the model matches to one from days ago', async () => {
+    const old = [{ sentAt: '2026-12-17T20:00:00Z', text: '* Israeli troops killed two gunmen who crossed into southern Gaza.' }];
+    const brief = 'KEY INTELLIGENCE:\n* Israeli troops killed two gunmen near the ceasefire line in southern Gaza.\n* Other news.';
+    reply([ok(1, { sentBefore: 'S1', older: 'retold' }), ok(2)]);
+    expect(await reviewBrief(brief, [], old)).toBe(brief);
+  });
+
   it('never calls a new attack, a later step or a different count a retelling', () => {
     expect(canBeRetold('Russia kills one in attacks on Zaporizhzhia.', 'Russian attacks on Zaporizhzhia killed four.')).toBe(false);
     expect(canBeRetold('The House passed the College Sports Act.', 'Congress approved a college sports overhaul.')).toBe(false);

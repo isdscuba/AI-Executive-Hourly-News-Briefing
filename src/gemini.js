@@ -617,7 +617,7 @@ Joined bullets: when one bullet reports two separate events (two attacks by diff
 
 repeatOf: set it when this bullet is about the SAME underlying event, announcement or deal as another bullet, even when worded differently, seen from another angle, or naming different people (for example "PM announces plan to abolish the Lords" and "Britain moves to scrap its upper house"). Keep the most specific bullet of the group (names, numbers, places) with repeatOf null, and point the others at it. Separate events in the same war, country or topic are NOT repeats: strikes on two different targets are two stories. If unsure, use null.
 
-sentBefore: the number of the ALREADY SENT story (S1, S2...) that covers the SAME event, else null. A different event in the same war, country or topic is NOT the same event. Some stories end with the day they were sent: a vote, decision or attack sent days ago and now retold is the SAME event, but a new attack, vote or incident since then is NOT, however similar: two gunmen killed on Saturday and two killed on Monday are two events. If unsure about a story with a day, use null.
+sentBefore: the number of the ALREADY SENT story (S1, S2...) that covers the SAME event, else null. If several do, give the lowest number (the most recent). A different event in the same war, country or topic is NOT the same event. Some stories end with the day they were sent: a vote, decision or attack sent days ago and now retold is the SAME event, but a new attack, vote or incident since then is NOT, however similar: two gunmen killed on Saturday and two killed on Monday are two events. If unsure about a story with a day, use null.
 
 newFact: only when sentBefore is set. Quote the words in this bullet that report something which happened or became known since that story: a higher toll, a new decision, a new suspect or culprit, an arrest, a response, a next step, or something sent as planned or expected that has now happened ("executed three men" after "will execute three men"). null when the bullet only restates, rewords, rounds or shortens what was already sent, or only adds background, a source name, or detail of the same event that was already known then (the vote count of a vote already sent). The same toll in vaguer words ("scores injured" after "more than 60 injured") is null.
 
@@ -664,8 +664,12 @@ ${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '
       const { soft, repeatOf, newFact, older, sentBefore = null } = verdicts.get(n) || {};
       const sentNo = Number(String(sentBefore ?? (/^S\d+$/i.test(repeatOf) ? repeatOf : '')).replace(/^S/i, ''));
       if (soft === true) drop.set(n, 'soft news');
-      // Days later, extra detail on a one-time act is still old news
-      else if (sentNo > recentCount && sent[sentNo - 1] && older === 'retold' && canBeRetold(sent[sentNo - 1], lines[storyIdx[n - 1]])) drop.set(n, `sent days ago: "${sent[sentNo - 1].slice(0, 120)}"`);
+      else if (sentNo > recentCount && sent[sentNo - 1]) {
+        // Days later, extra detail on a one-time act is still old news, but an
+        // attack or a next step that resembles an old story is a new one
+        const retold = older === 'retold' || !newFact || newFact === 'null';
+        if (retold && canBeRetold(sent[sentNo - 1], lines[storyIdx[n - 1]])) drop.set(n, `sent days ago: "${sent[sentNo - 1].slice(0, 120)}"`);
+      }
       else if (sent[sentNo - 1] && newFact && newFact !== 'null') console.log(`[${new Date().toISOString()}] Review kept #${n} as an update to "${sent[sentNo - 1].slice(0, 60)}" (new: ${String(newFact).slice(0, 100)})`);
       else if (sent[sentNo - 1]) drop.set(n, `already sent: "${sent[sentNo - 1].slice(0, 80)}"`);
     }
