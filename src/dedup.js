@@ -271,6 +271,7 @@ function dedupeBulletsAgainstText(newBullets, oldBullets, threshold = config.ded
 }
 
 module.exports = {
+  contentWordSet,
   normalizeTweetText,
   shingles,
   jaccardSimilarity,

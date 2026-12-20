@@ -2,7 +2,7 @@
 
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const config = require('./config');
-const { dedupeBulletsAgainstText } = require('./dedup');
+const { dedupeBulletsAgainstText, contentWordSet } = require('./dedup');
 
 let _genAI = null;
 function getGenAI() {
@@ -305,9 +305,11 @@ ${bulletList}
  * @param {Object} strippedBatches - { tweets1..5 }
  * @param {string[]} [opts.recentBriefs] - up to config.history.maxEntries previous
  *   brief texts (newest first), used to suppress already-reported stories
+ * @param {{sentAt: string, text: string}[]} [opts.sentBriefs] - briefs of the last
+ *   few days (newest first), so the review also catches older repeats
  * @returns {string} Verified brief text
  */
-async function generateBrief(strippedBatches, { modelOverride, recentBriefs = [] } = {}) {
+async function generateBrief(strippedBatches, { modelOverride, recentBriefs = [], sentBriefs = [] } = {}) {
   let allTweets = [
     ...strippedBatches.tweets1,
     ...strippedBatches.tweets2,
@@ -351,7 +353,7 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
   }
   const marks = { zeroHedgeOnly: new Set(), updates: new Set() };
   const verified = verifyCitations(rawText, allTweets, marks);
-  const reviewed = await reviewBrief(dedupeAgainstRecentBriefs(verified, recentBriefs, marks.updates), recentBriefs);
+  const reviewed = await reviewBrief(dedupeAgainstRecentBriefs(verified, recentBriefs, marks.updates), recentBriefs, sentBriefs);
   return demoteZeroHedge(tidyLayout(reviewed), marks.zeroHedgeOnly);
 }
 
@@ -474,28 +476,157 @@ const isStoryLine = line => {
 };
 
 /**
+ * Stories sent in the last few days that share words with any of `stories`, each
+ * ending with the day it was sent. Only the closest few per story, rare words
+ * counting most: the full list is hundreds long and the review loses track of it.
+ */
+const OLDER_PER_STORY = 5;
+
+function olderMatches(stories, sentBriefs, known = new Set()) {
+  const older = new Map(); // story → { label, words }, latest sending first
+  for (const { sentAt, text } of sentBriefs || []) {
+    const day = new Date(sentAt).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', timeZone: config.schedule.timezone });
+    for (const story of extractBullets(text).map(storyText)) {
+      if (!known.has(story) && !older.has(story)) older.set(story, { label: `${story} (sent ${day})`, words: contentWordSet(story) });
+    }
+  }
+  const pool = [...older.values()];
+  const uses = new Map();
+  pool.forEach(o => o.words.forEach(w => uses.set(w, (uses.get(w) || 0) + 1)));
+  const picked = new Set();
+  for (const story of stories) {
+    const words = [...contentWordSet(story)];
+    pool
+      .map(o => ({ o, shared: words.filter(w => o.words.has(w)) }))
+      .filter(m => m.shared.length >= 2)
+      .map(m => ({ ...m, weight: m.shared.reduce((sum, w) => sum + Math.log(1 + pool.length / uses.get(w)), 0) }))
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, OLDER_PER_STORY)
+      .forEach(m => picked.add(m.o));
+  }
+  return pool.filter(o => picked.has(o)).map(o => o.label);
+}
+
+/**
+ * Limits on calling a story a retelling of one sent days ago, since a wrong call
+ * loses real news. Attacks, protests, closures and the like recur, so a new one
+ * looks just like the last. And a plan now carried out, or a bill moving on from
+ * one chamber, is a new step.
+ */
+const RECURRING_RE = /\b(hits?|halt\w*|accus\w+|criticiz\w+|demand\w*|vow\w*|warn\w*|urg(es|ed|ing)|air ?strikes?|strikes?|struck|attack(s|ed|ing)?|raid(s|ed)?|drones?|missiles?|shell(ing|ed)|mines?|tankers?|explo\w+|blasts?|clash\w*|protest\w*|demonstrat\w+|kill(s|ed|ing)?|dead|deaths?|injur\w+|wounded|shot|shooting|gunm[ae]n|arrest\w*|detain\w*|seiz\w+|suspend\w*|outages?|power cuts?|clos(es|ed|ing|ures?)|earthquakes?|quake|flood\w*)\b/i;
+const PLAN_RE = /\b(will|would|may|might|could|plans?|planned|planning|proposes?|proposed|intends?|expected|set to|due to|to be|aims?|prepar\w+|clearing the way|looks to|agreed to)\b/i;
+
+const FINAL_RE = /\b(adopt(s|ed)|finaliz\w+|signs?|signed|enact\w*|final approval|takes? effect|took effect)\b/i;
+const COUNT_RE = /\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/gi;
+
+function canBeRetold(sentStory, story) {
+  if (FINAL_RE.test(story) && !FINAL_RE.test(sentStory)) return false;
+  const counts = [sentStory, story].map(t => (t.match(COUNT_RE) || []).map(w => w.toLowerCase()));
+  if (counts[0].length && counts[1].length && !counts[0].some(w => counts[1].includes(w))) return false;
+  if (RECURRING_RE.test(sentStory) && RECURRING_RE.test(story)) return false;
+  if (PLAN_RE.test(sentStory) && !PLAN_RE.test(story)) return false;
+  // "Congress" or the Senate acting after the House (or the other way round) is a
+  // new step; "House and Senate" retells either
+  const chamber = t => (/\bcongress\b/i.test(t) || (/\bsenate\b/i.test(t) && /\bhouse\b(?! of)/i.test(t)) ? 'both'
+    : /\bsenate\b/i.test(t) ? 'senate' : /(?<!white )\bhouse\b(?! of)/i.test(t) ? 'house' : null);
+  const [then, now] = [chamber(sentStory), chamber(story)];
+  if (then === 'house' && now && now !== 'house') return false;
+  if (then === 'senate' && now === 'house') return false;
+  return true;
+}
+
+/**
+ * Cuts a story in two or more where the review's parts start. Only cuts at "and",
+ * "while", "whereas" or ";" before a new subject, so every word stays and
+ * "…, and the blaze is contained" is left alone. Returns null if it can't.
+ */
+function cutStory(story, parts) {
+  const cuts = [];
+  for (const part of parts.slice(1)) {
+    const start = part.trim().split(/\s+/).slice(0, 2).join(' ');
+    if (/^(the|it|its|he|she|they|their|this|authorities|officials|police)\b/i.test(start)) return null;
+    const from = cuts.length ? cuts[cuts.length - 1].end : 0;
+    const at = start.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
+    const m = new RegExp(`(?:[,;]?\\s+(?:and|while|whereas)\\s+|;\\s+)(?=${at}(?![\\p{L}\\p{N}]))`, 'iu').exec(story.slice(from));
+    if (!m) return null;
+    cuts.push({ start: from + m.index, end: from + m.index + m[0].length });
+  }
+  const texts = parts.map((_, k) => story.slice(k ? cuts[k - 1].end : 0, cuts[k]?.start));
+  if (texts.some(t => t.split(/\s+/).length < 4)) return null;
+  return texts.map(t => t.trim().replace(/^./u, c => c.toUpperCase()).replace(/([^.!?])$/, '$1.'));
+}
+
+/**
+ * Applies the review's splits: a bullet judged as two events becomes two lines,
+ * each with its own verdict. Returns the new lines, their story line numbers,
+ * and the verdicts renumbered to match.
+ */
+function splitJoined(lines, storyIdx, items) {
+  const numberOf = new Map(storyIdx.map((i, n) => [i, n + 1]));
+  const out = { lines: [], storyIdx: [], verdicts: new Map() };
+  const firstNew = new Map(); // old bullet number → its (first) new number
+  lines.forEach((line, i) => {
+    const n = numberOf.get(i);
+    if (!n) { out.lines.push(line); return; }
+    const own = items.filter(item => item.n === n);
+    const story = storyText(line);
+    const texts = own.length >= 2 && own.every(v => typeof v.text === 'string' && v.text.trim())
+      ? cutStory(story, own.map(v => v.text)) : null;
+    if (texts) console.log(`[${new Date().toISOString()}] Review split #${n} into ${texts.length}: "${story.slice(0, 160)}"`);
+    // A refused split keeps the line whole, so it goes only if every part would
+    const stays = v => v.soft !== true && !v.repeatOf && v.older !== 'retold' && (!v.sentBefore || (v.newFact && v.newFact !== 'null'));
+    const kept = texts ? own : [own.length > 1 ? own.find(stays) ?? own[own.length - 1] : own[0]];
+    kept.forEach((verdict, k) => {
+      out.lines.push(texts ? line.slice(0, line.indexOf(story)) + texts[k] : line);
+      out.storyIdx.push(out.lines.length - 1);
+      const number = out.storyIdx.length;
+      if (!firstNew.has(n)) firstNew.set(n, number);
+      if (verdict) out.verdicts.set(number, { ...verdict, n: number, repeatOf: verdict.repeatOf === n ? null : verdict.repeatOf });
+    });
+  });
+  for (const v of out.verdicts.values()) {
+    if (Number.isInteger(v.repeatOf)) v.repeatOf = firstNew.get(v.repeatOf) ?? null;
+  }
+  return out;
+}
+
+/**
  * Second model pass. News outlets word the same event so
  * differently that word-overlap dedup can't match them, so ask the model which
  * bullets repeat an event (in this brief or a recent one) and which are soft
- * news. It only returns verdicts per bullet number, so it can delete a line or
- * move one up to URGENT but never change or add a fact. Any failure returns
- * the brief unchanged.
+ * news. It only returns verdicts per bullet number, so it can delete a line,
+ * move one up to URGENT or split a line that joins two events (using only that
+ * line's own words), but never add a fact. Any failure returns the brief unchanged.
  */
-async function reviewBrief(briefText, recentBriefs = []) {
-  const lines = briefText.split('\n');
-  const storyIdx = lines.map((l, i) => (isStoryLine(l) ? i : -1)).filter(i => i >= 0);
+async function reviewBrief(briefText, recentBriefs = [], sentBriefs = []) {
+  let lines = briefText.split('\n');
+  let storyIdx = lines.map((l, i) => (isStoryLine(l) ? i : -1)).filter(i => i >= 0);
   const sent = (recentBriefs || []).flatMap(extractBullets).map(b => b.replace(/^(\*|🚨)\s*/, ''));
+  const recentCount = sent.length;
+  sent.push(...olderMatches(storyIdx.map(i => storyText(lines[i])), sentBriefs, new Set(sent)));
   if (storyIdx.length < 2 && sent.length === 0) return briefText;
+
+  const maybeJoined = storyIdx
+    .map((i, n) => (/\b(while|whereas)\b|, and |;/i.test(lines[i]) ? n + 1 : 0)).filter(Boolean);
 
   const prompt = `You are the final editor of a C-suite intelligence brief. Judge EVERY numbered bullet, in order, and return JSON only.
 
-For each bullet return {"n": <number>, "repeatOf": <number or null>, "sentBefore": <"S1"-style string or null>, "newFact": <text or null>, "major": <true or false>, "story": <label or null>, "soft": <true or false>, "urgent": <true or false>}.
+For each bullet return {"n": <number>, "repeatOf": <number or null>, "sentBefore": <"S1"-style string or null>, "newFact": <text or null>, "compare": <text or null>, "older": <"retold", "next" or "recurring", or null>, "major": <true or false>, "story": <label or null>, "soft": <true or false>, "urgent": <true or false>}.
+
+Joined bullets: when one bullet reports two separate events (two attacks by different sides, or two decisions on different matters), return one object PER EVENT, all with the same "n", each with an extra "text" field: that event as a complete sentence, using only words from the bullet. Judge each event on its own in the other fields. "Russian attacks on Kharkiv killed two people, and Ukrainian drones hit a refinery in Samara." gives {"n":4,"text":"Russian attacks on Kharkiv killed two people.",...} and {"n":4,"text":"Ukrainian drones hit a refinery in Samara.",...}. Only split when the two halves could run as unrelated headlines. One event with its toll, cause, reaction, response, aftermath or details ("A fire broke out at a plant, and the blaze has been contained"; "Israel and Egypt sign a deal, with tariffs to be cut"; one actor hitting several targets) is NOT joined: leave it as one object without "text".
 
 repeatOf: set it when this bullet is about the SAME underlying event, announcement or deal as another bullet, even when worded differently, seen from another angle, or naming different people (for example "PM announces plan to abolish the Lords" and "Britain moves to scrap its upper house"). Keep the most specific bullet of the group (names, numbers, places) with repeatOf null, and point the others at it. Separate events in the same war, country or topic are NOT repeats: strikes on two different targets are two stories. If unsure, use null.
 
-sentBefore: the number of the ALREADY SENT story (S1, S2...) that covers the SAME event, else null. A different event in the same war, country or topic is NOT the same event.
+sentBefore: the number of the ALREADY SENT story (S1, S2...) that covers the SAME event, else null. A different event in the same war, country or topic is NOT the same event. Some stories end with the day they were sent: a vote, decision or attack sent days ago and now retold is the SAME event, but a new attack, vote or incident since then is NOT, however similar: two gunmen killed on Saturday and two killed on Monday are two events. If unsure about a story with a day, use null.
 
-newFact: only when sentBefore is set. Quote the words in this bullet that report something which happened or became known since that story: a higher toll, a new decision, a new suspect or culprit, an arrest, a response, a next step, or something sent as planned or expected that has now happened ("executed three men" after "will execute three men"). null when the bullet only restates, rewords, rounds or shortens what was already sent, or only adds background or a source name. The same toll in vaguer words ("scores injured" after "more than 60 injured") is null.
+newFact: only when sentBefore is set. Quote the words in this bullet that report something which happened or became known since that story: a higher toll, a new decision, a new suspect or culprit, an arrest, a response, a next step, or something sent as planned or expected that has now happened ("executed three men" after "will execute three men"). null when the bullet only restates, rewords, rounds or shortens what was already sent, or only adds background, a source name, or detail of the same event that was already known then (the vote count of a vote already sent). The same toll in vaguer words ("scores injured" after "more than 60 injured") is null.
+
+compare: only when sentBefore is a story that ends with a day, else null. In a few words, who did what THEN and who did what NOW: "then: House passed bill; now: Congress gave final approval".
+
+older: only when compare is set, else null. Judge from compare. One of:
+- "recurring": the kind of event that happens again and again: strikes, attacks, shootings, arrests, clashes, protests, ship incidents, closures, outages, military deployments, market moves. Always "recurring" for these, even when place and actors match, because the bullet most likely reports a new one.
+- "next": a later or different step: the other chamber's vote after the first, an order after an announcement, a lawsuit over a law, a final decision after a plan, a new statement, or a meeting or call between different people (a president after an ambassador).
+- "retold": a one-time act (a vote, law, ruling, appointment, deal, launch, announced plan) where the SAME body or person did the SAME thing, told again, even with details the sent story lacked. "Senate votes 98-1 to override the veto" after "Senate overrides the veto (sent Monday)" is "retold"; "Senate approves the bill" after "House approves the bill (sent Monday)" is "next".
 
 major: only when newFact is set. true when newFact changes the picture: an outcome, people killed or a higher death toll, a decision, a city or region losing power, a new country or leader drawn in. false for more of the same: further strikes on the same target, more footage or damage detail, how long it has gone on, another statement.
 
@@ -505,18 +636,18 @@ urgent: true only for strikes or attacks with casualties or significant damage, 
 
 soft: true when an executive tracking geopolitics, security, markets, government policy, energy and major business would not need it: fashion, celebrity, culture, lifestyle, human interest, consumer advice; a commentator's, executive's or celebrity's opinion, proposal or prediction with no decision or event behind it; local crime, shootings, trials or accidents without national significance. False for any military, security or civil-defence alert or warning (even a vague one), the position of a national leader or senior official on war, peace, troops, trade or alliances (even if only reported), congressional or parliamentary action, notable resignations, government decisions and proposals, court rulings on national policy, protests with national impact, wars, mass-casualty events, terrorism, sanctions, markets, energy, and major company or AI-industry news. If unsure, use false.
 
-Return exactly: {"items":[{"n":1,"repeatOf":null,"sentBefore":null,"newFact":null,"major":false,"story":null,"soft":false,"urgent":false}]} with one entry per bullet.
+Return exactly: {"items":[{"n":1,"repeatOf":null,"sentBefore":null,"newFact":null,"compare":null,"older":null,"major":false,"story":null,"soft":false,"urgent":false}]} with one entry per bullet.
 
 ALREADY SENT (for sentBefore only, do not judge these):
 ${sent.map((b, i) => `S${i + 1}. ${b}`).join('\n') || '(none)'}
 
-BULLETS:
+${maybeJoined.length ? `Look closely at these bullets, which may join two separate events: ${maybeJoined.join(', ')}. Split those that do.\n\n` : ''}BULLETS:
 ${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '')}`).join('\n')}`;
 
   try {
     const model = getGenAI().getGenerativeModel({
       model: config.gemini.reviewModel,
-      generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 8192 },
+      generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 16384 },
     });
     const result = await model.generateContent(prompt);
     // Read each verdict on its own: the model sometimes forgets the quotes around
@@ -524,13 +655,17 @@ ${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '
     const items = (result.response.text().replace(/(:\s*)(S\d+)(?=\s*[,}])/g, '$1"$2"').match(/\{[^{}]*\}/g) || [])
       .flatMap(o => { try { return [JSON.parse(o)]; } catch { return []; } });
     if (items.length === 0) throw new Error('no readable verdicts');
-    const verdicts = new Map(items.map(item => [item.n, item]));
+    const split = splitJoined(lines, storyIdx, items);
+    ({ lines, storyIdx } = split);
+    const { verdicts } = split;
 
     const drop = new Map(); // bullet number → reason
     for (let n = 1; n <= storyIdx.length; n++) {
-      const { soft, repeatOf, newFact, sentBefore = null } = verdicts.get(n) || {};
+      const { soft, repeatOf, newFact, older, sentBefore = null } = verdicts.get(n) || {};
       const sentNo = Number(String(sentBefore ?? (/^S\d+$/i.test(repeatOf) ? repeatOf : '')).replace(/^S/i, ''));
       if (soft === true) drop.set(n, 'soft news');
+      // Days later, extra detail on a one-time act is still old news
+      else if (sentNo > recentCount && sent[sentNo - 1] && older === 'retold' && canBeRetold(sent[sentNo - 1], lines[storyIdx[n - 1]])) drop.set(n, `sent days ago: "${sent[sentNo - 1].slice(0, 120)}"`);
       else if (sent[sentNo - 1] && newFact && newFact !== 'null') console.log(`[${new Date().toISOString()}] Review kept #${n} as an update to "${sent[sentNo - 1].slice(0, 60)}" (new: ${String(newFact).slice(0, 100)})`);
       else if (sent[sentNo - 1]) drop.set(n, `already sent: "${sent[sentNo - 1].slice(0, 80)}"`);
     }
@@ -565,7 +700,7 @@ ${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '
       const keep = bullets.find(isMajor) ?? bullets[0];
       bullets.filter(n => n !== keep && !isMajor(n)).forEach(n => drop.set(n, `one line per running story: ${label}`));
     }
-    if (drop.size === 0) return briefText;
+    if (drop.size === 0) return lines.join('\n');
     if (drop.size >= storyIdx.length) throw new Error('review would remove every story');
 
     const dropLines = new Set();
@@ -689,7 +824,7 @@ Specifics: Give both killed and wounded when the tweets do. Say what happened an
 
 Dates: When the event itself happened more than 24 hours ago, the sentence must say when ("on Friday"), even if the tweet is new. Retellings often appear a day or two late. Use only a day the tweet's text gives; never work one out or guess it.
 
-One event per sentence: Never join two stories with "while", "as" or "and", even when they share a country, leader or topic.
+One event per sentence: Never join two stories with "while", "as" or "and", even when they share a country, leader or topic, and even when a tweet's own headline joins them ("Russian attacks kill 4; Ukraine hits bridge again" is two stories).
 
 Separate events: Before merging tweets, compare their day, place and toll. If any of these differ, they describe different events: a Monday ferry fire off Greece with three rescued and a Tuesday ferry fire off Turkey with four dead are two fires, never one with "four dead and three rescued". Two similar events (two boat strikes, two explosions, two tanker attacks) are two stories. Give each its own bullet with its own place and its day if known, never joined in one sentence, and write the second so nobody could take it for the first: never "the strike" or "the attack". Never carry a toll, place or detail from one to the other.
 
@@ -754,6 +889,8 @@ BEFORE YOU ANSWER, check every bullet:
 module.exports = {
   generateBrief,
   shortlistTweets,
+  olderMatches,
+  canBeRetold,
   tidyLayout,
   reviewBrief,
   buildPrompt,

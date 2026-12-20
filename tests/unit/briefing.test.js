@@ -437,3 +437,20 @@ describe('runBriefingPipeline — news feeds', () => {
     expect(sendTelegram.mock.calls[0][0]).not.toMatch(/HTTP|Twitter/);
   });
 });
+
+describe('readSentBriefs', () => {
+  const fs = require('fs');
+  const { readSentBriefs } = require('../../src/briefing');
+  const file = process.env.EXEC_NEWS_SENT_LOG;
+  let before = null;
+  beforeEach(() => { before = fs.existsSync(file) ? fs.readFileSync(file) : null; });
+  afterEach(() => { if (before) fs.writeFileSync(file, before); else fs.rmSync(file, { force: true }); });
+
+  it('returns the last few days, newest first, and survives bad or missing data', () => {
+    const at = daysAgo => new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+    fs.writeFileSync(file, [{ sentAt: at(9), text: 'old' }, { sentAt: at(3), text: 'a' }, { sentAt: at(1), text: 'b' }].map(b => JSON.stringify(b)).join('\n') + '\n{broken\n');
+    expect(readSentBriefs().map(b => b.text)).toEqual(['b', 'a']);
+    fs.rmSync(file);
+    expect(readSentBriefs()).toEqual([]);
+  });
+});

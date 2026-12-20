@@ -84,6 +84,7 @@ const config = {
 
   history: {
     maxEntries: 8, // recentBriefs / recentTweets rolling window in state.json
+    reviewDays: 5, // the AI review also checks for repeats this far back, in the sent-brief log
   },
 
   dedup: {

@@ -8,6 +8,7 @@ jest.mock('@google/generative-ai', () => ({
 }));
 
 jest.mock('../../src/config', () => ({
+  schedule: { timezone: 'America/New_York' },
   gemini: { apiKey: 'test-gemini-key', model: 'gemini-2.5-flash-lite' },
   dedup: { shingleSize: 3, jaccardThreshold: 0.85, storyJaccardThreshold: 0.5, withinBriefOverlap: 0.6, crossBriefOverlap: 0.8 },
 }));
@@ -595,5 +596,74 @@ describe('follow-ups, ZeroHedge, separate events and running stories (2026-12-20
     expect(out).not.toMatch(/Bridge hit again|More bridge damage/);
     reply(JSON.stringify({ items: [v(1, false), v(2, false), v(3, false), v(4, false, null)] }));
     expect(await reviewBrief(brief, ['* Bridge attacked.'])).toContain('Bridge hit again');
+  });
+});
+
+describe('repeats from earlier days and joined stories (2026-12-20)', () => {
+  const { reviewBrief, olderMatches, canBeRetold } = require('../../src/gemini');
+  const reply = items => mockGenerateContent.mockResolvedValueOnce({ response: { text: () => JSON.stringify({ items }) } });
+  const ok = (n, extra) => ({ n, repeatOf: null, sentBefore: null, newFact: null, soft: false, ...extra });
+  const VETO = "The US Senate voted to override President Trump's veto of the Epstein Files Transparency Act II, making it law.";
+  const days = [{ sentAt: '2026-12-17T20:00:00Z', text: `KEY INTELLIGENCE:\n\n🏛️ POLITICS\n* ${VETO}\n* Chile suspends a copper mine.` }];
+
+  beforeEach(() => {
+    mockGenerateContent.mockReset();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('finds related stories from earlier days, with the day sent', () => {
+    const story = "Lawmakers voted 98-1 to override Trump's veto of the Epstein Files Transparency Act II.";
+    expect(olderMatches([story], days)).toEqual([`${VETO} (sent Thursday, Dec 17)`]);
+    expect(olderMatches([story], days, new Set([VETO]))).toEqual([]); // already in the recent list
+    expect(olderMatches(['Quake hits Japan.'], days)).toEqual([]);
+  });
+
+  it('drops a one-time act retold days later, whatever detail it adds', async () => {
+    const brief = "KEY INTELLIGENCE:\n\n🏛️ POLITICS\n* Lawmakers voted 98-1 to override Trump's veto of the Epstein Files Transparency Act II.\n* Other news.";
+    reply([ok(1, { sentBefore: 'S1', newFact: '98-1', older: 'retold' }), ok(2)]);
+    expect(await reviewBrief(brief, [], days)).not.toContain('veto');
+    reply([ok(1, { sentBefore: 'S1', newFact: 'lawsuit', older: 'next' }), ok(2)]);
+    expect(await reviewBrief(brief, [], days)).toContain('veto');
+  });
+
+  it('never calls a new attack, a later step or a different count a retelling', () => {
+    expect(canBeRetold('Russia kills one in attacks on Zaporizhzhia.', 'Russian attacks on Zaporizhzhia killed four.')).toBe(false);
+    expect(canBeRetold('The House passed the College Sports Act.', 'Congress approved a college sports overhaul.')).toBe(false);
+    expect(canBeRetold('The House approved the extension.', 'The Senate approved the extension.')).toBe(false);
+    expect(canBeRetold('Eisenkot will approve an inquiry.', "Eisenkot's government approved an inquiry.")).toBe(false);
+    expect(canBeRetold('Putin agreed on two ceasefires.', 'Russia agreed on three ceasefires.')).toBe(false);
+    expect(canBeRetold('The EU approved its sanctions package.', 'The EU adopted its sanctions package.')).toBe(false);
+    expect(canBeRetold(VETO, "Lawmakers voted 98-1 in the Senate to override Trump's veto.")).toBe(true);
+    expect(canBeRetold('Burnham announced a plan to replace the House of Lords.', 'Burnham announces plans to abolish the House of Lords.')).toBe(true);
+  });
+
+  const JOINED = '🚨 URGENT DEVELOPMENTS:\n\n🚨 Russian attacks on Zaporizhzhia killed four people, and fresh Ukrainian strikes halted trains on the Crimean Bridge.\n\nKEY INTELLIGENCE:\n\n🛡️ SECURITY\n* Other news.';
+  const ZAP = 'Russian attacks on Zaporizhzhia killed four people.';
+  const BRIDGE = 'Fresh Ukrainian strikes halted trains on the Crimean Bridge.';
+
+  it('splits a joined story and checks each half for repeats', async () => {
+    reply([ok(1, { text: ZAP }), ok(1, { text: BRIDGE }), ok(2)]);
+    expect(await reviewBrief(JOINED)).toContain(`🚨 ${ZAP}\n🚨 ${BRIDGE}`);
+    reply([ok(1, { text: ZAP }), ok(1, { text: BRIDGE, sentBefore: 'S1' }), ok(2)]);
+    const out = await reviewBrief(JOINED, ['* Ukraine struck the Crimean Bridge.']);
+    expect(out).toContain(`🚨 ${ZAP}`);
+    expect(out).not.toContain('Crimean');
+    expect(out).toContain('Other news');
+  });
+
+  it('cuts the original words, whatever text the model returns', async () => {
+    const whole = JOINED.split('\n')[2].slice(3);
+    reply([ok(1, { text: whole }), ok(1, { text: 'Fresh Ukrainian strikes killed nine.' }), ok(2)]);
+    expect(await reviewBrief(JOINED)).toContain(`🚨 ${ZAP}\n🚨 ${BRIDGE}`);
+    reply([ok(1, { text: ZAP }), ok(1, { text: 'NATO jets struck the bridge.' }), ok(2)]);
+    expect(await reviewBrief(JOINED)).toBe(JOINED);
+  });
+
+  it('leaves one event whole', async () => {
+    const fire = 'KEY INTELLIGENCE:\n* A fire broke out at a Safran plant in France, and the blaze has been contained.\n* Other news.';
+    reply([ok(1, { text: 'A fire broke out at a Safran plant in France.' }), ok(1, { text: 'The blaze has been contained.' }), ok(2)]);
+    expect(await reviewBrief(fire)).toBe(fire);
   });
 });

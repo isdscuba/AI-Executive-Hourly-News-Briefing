@@ -138,6 +138,20 @@ function recordSentBrief(text, messageId) {
   }
 }
 
+/** Briefs sent in the last config.history.reviewDays days, newest first: [{ sentAt, text }]. */
+function readSentBriefs() {
+  try {
+    const since = Date.now() - config.history.reviewDays * 86_400_000;
+    return fs.readFileSync(SENT_LOG, 'utf8').split('\n')
+      .flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } })
+      .filter(b => b?.text && new Date(b.sentAt).getTime() > since)
+      .reverse();
+  } catch (err) {
+    if (err.code !== 'ENOENT') log(`Sent-brief log unreadable (continuing): ${err.message}`);
+    return [];
+  }
+}
+
 /**
  * Main pipeline.
  *
@@ -260,12 +274,13 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
     { delay: 30_000, model: 'gemini-2.0-flash' },
   ];
 
+  const sentBriefs = readSentBriefs();
   let briefText;
   for (let i = 0; i < attempts.length; i++) {
     const { delay, model: modelOverride } = attempts[i];
     if (delay > 0) await sleep(delay);
     try {
-      briefText = await generateBrief(newTweets, { modelOverride, recentBriefs });
+      briefText = await generateBrief(newTweets, { modelOverride, recentBriefs, sentBriefs });
       if (modelOverride) log(`Used fallback model: ${modelOverride}`);
       break;
     } catch (err) {
@@ -340,4 +355,4 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
   }
 }
 
-module.exports = { capBrief, runBriefingPipeline, filterNewTweets, getMidnightEtUtc, dedupeAgainstRecentTweets };
+module.exports = { readSentBriefs, capBrief, runBriefingPipeline, filterNewTweets, getMidnightEtUtc, dedupeAgainstRecentTweets };
