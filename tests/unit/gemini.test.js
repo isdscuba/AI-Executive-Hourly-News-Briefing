@@ -674,3 +674,35 @@ describe('repeats from earlier days and joined stories (2026-12-20)', () => {
     expect(await reviewBrief(fire)).toBe(fire);
   });
 });
+
+describe('urgent items the review marks as not urgent', () => {
+  const { reviewBrief } = require('../../src/gemini');
+  const BRIEF = '🚨 URGENT DEVELOPMENTS:\n\n🚨 Strike kills 7.\n\n🚨 New air defense system arrives.\n\n🚨 Minister demands reforms.\n\nKEY INTELLIGENCE:\n\n🛡️ SECURITY\n* Other news.';
+  const review = async (...verdicts) => {
+    const items = verdicts.map((v, i) => ({ n: i + 1, repeatOf: null, sentBefore: null, soft: false, ...v }));
+    mockGenerateContent.mockResolvedValueOnce({ response: { text: () => JSON.stringify({ items }) } });
+    return reviewBrief(BRIEF, ['* Something sent earlier.']);
+  };
+
+  beforeEach(() => {
+    mockGenerateContent.mockReset();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('moves them to their normal section, adding it if needed', async () => {
+    expect(await review({ urgent: true }, { urgent: false, section: 'SECURITY' }, { urgent: false, section: 'POLITICS' }, { urgent: false }))
+      .toBe('🚨 URGENT DEVELOPMENTS:\n\n🚨 Strike kills 7.\n\nKEY INTELLIGENCE:\n\n🛡️ SECURITY\n* New air defense system arrives.\n* Other news.\n\n🏛️ POLITICS\n* Minister demands reforms.');
+  });
+
+  it('drops the Urgent heading when nothing urgent is left, and falls back to INTERNATIONAL', async () => {
+    const out = await review({ urgent: false, section: 'URGENT' }, { urgent: false, section: 'SECURITY' }, { urgent: false, section: 'made up' }, { urgent: false });
+    expect(out).not.toContain('🚨');
+    expect(out).toContain('🌍 INTERNATIONAL\n* Strike kills 7.\n* Minister demands reforms.');
+  });
+
+  it('leaves items in Urgent when the review gives no verdict on urgency', async () => {
+    expect(await review({}, {}, {}, {})).toBe(BRIEF);
+  });
+});

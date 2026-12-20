@@ -156,15 +156,27 @@ function creditZeroHedge(line) {
 
 /** Moves stories that rest on ZeroHedge alone out of URGENT. Expects tidyLayout() output. */
 function demoteZeroHedge(briefText, zeroHedgeOnly) {
+  return moveOutOfUrgent(briefText, new Map([...zeroHedgeOnly].map(story => [story, 'INTERNATIONAL'])), 'ZeroHedge only');
+}
+
+/**
+ * Moves urgent items down to the top of their normal section. `sectionOf` maps
+ * story text → section name; an unknown name falls back to INTERNATIONAL.
+ * Expects tidyLayout() output.
+ */
+function moveOutOfUrgent(briefText, sectionOf, reason) {
   const lines = briefText.split('\n');
-  const moved = lines.filter(l => l.startsWith('🚨 ') && zeroHedgeOnly.has(storyText(l)));
+  const moved = lines.filter(l => l.startsWith('🚨 ') && sectionOf.has(storyText(l)));
   if (moved.length === 0) return briefText;
-  moved.forEach(l => console.log(`[${new Date().toISOString()}] Moved out of Urgent (ZeroHedge only): "${l.slice(0, 100)}"`));
   const rest = removeEmptyHeaders(lines.filter(l => !moved.includes(l)));
-  const stories = moved.map(l => `* ${storyText(l)}`);
-  const at = rest.indexOf('🌍 INTERNATIONAL');
-  if (at >= 0) rest.splice(at + 1, 0, ...stories);
-  else rest.push(...(rest.includes('KEY INTELLIGENCE:') ? [] : ['KEY INTELLIGENCE:']), '🌍 INTERNATIONAL', ...stories);
+  if (!rest.includes('KEY INTELLIGENCE:')) rest.push('KEY INTELLIGENCE:');
+  for (const line of moved.reverse()) { // last first, as each goes to the top of its section
+    const heading = HEADING_BY_NAME.get(headingName(String(sectionOf.get(storyText(line)) || '').toUpperCase()));
+    const target = heading && !heading.startsWith('🚨') ? heading : '🌍 INTERNATIONAL';
+    console.log(`[${new Date().toISOString()}] Moved out of Urgent to ${target} (${reason}): "${line.slice(0, 100)}"`);
+    if (!rest.includes(target)) rest.push(target);
+    rest.splice(rest.indexOf(target) + 1, 0, `* ${storyText(line)}`);
+  }
   return tidyLayout(rest.join('\n'));
 }
 
@@ -595,7 +607,7 @@ function splitJoined(lines, storyIdx, items) {
  * differently that word-overlap dedup can't match them, so ask the model which
  * bullets repeat an event (in this brief or a recent one) and which are soft
  * news. It only returns verdicts per bullet number, so it can delete a line,
- * move one up to URGENT or split a line that joins two events (using only that
+ * move one into or out of URGENT, or split a line that joins two events (using only that
  * line's own words), but never add a fact. Any failure returns the brief unchanged.
  */
 async function reviewBrief(briefText, recentBriefs = [], sentBriefs = []) {
@@ -611,7 +623,7 @@ async function reviewBrief(briefText, recentBriefs = [], sentBriefs = []) {
 
   const prompt = `You are the final editor of a C-suite intelligence brief. Judge EVERY numbered bullet, in order, and return JSON only.
 
-For each bullet return {"n": <number>, "repeatOf": <number or null>, "sentBefore": <"S1"-style string or null>, "newFact": <text or null>, "compare": <text or null>, "older": <"retold", "next" or "recurring", or null>, "major": <true or false>, "story": <label or null>, "soft": <true or false>, "urgent": <true or false>}.
+For each bullet return {"n": <number>, "repeatOf": <number or null>, "sentBefore": <"S1"-style string or null>, "newFact": <text or null>, "compare": <text or null>, "older": <"retold", "next" or "recurring", or null>, "major": <true or false>, "story": <label or null>, "soft": <true or false>, "urgent": <true or false>, "section": <text>}.
 
 Joined bullets: when one bullet reports two separate events (two attacks by different sides, or two decisions on different matters), return one object PER EVENT, all with the same "n", each with an extra "text" field: that event as a complete sentence, using only words from the bullet. Judge each event on its own in the other fields. "Russian attacks on Kharkiv killed two people, and Ukrainian drones hit a refinery in Samara." gives {"n":4,"text":"Russian attacks on Kharkiv killed two people.",...} and {"n":4,"text":"Ukrainian drones hit a refinery in Samara.",...}. Only split when the two halves could run as unrelated headlines. One event with its toll, cause, reaction, response, aftermath or details ("A fire broke out at a plant, and the blaze has been contained"; "Israel and Egypt sign a deal, with tariffs to be cut"; one actor hitting several targets) is NOT joined: leave it as one object without "text".
 
@@ -632,11 +644,13 @@ major: only when newFact is set. true when newFact changes the picture: an outco
 
 story: when two or more bullets belong to one specific ongoing story (one target under repeated attack, one protest movement, one dispute, one bill), give them all the same short label, for example "Crimea bridge attacks". A whole war, country or topic is not a story. Otherwise null.
 
-urgent: true only for strikes or attacks with casualties or significant damage, mass-casualty events (including a state being officially blamed for one), record-breaking market moves, or imminent major threats.
+urgent: true only for strikes or attacks with casualties or significant damage, mass-casualty events (including a state being officially blamed for one), record-breaking market moves, or imminent major threats (including a leader's ultimatum or a disaster warning). Always false for weapons, aid or equipment arriving, demands and proposals, diplomatic statements, votes and laws, policy announcements, arrests, trials and appointments.
+
+section: where the bullet belongs when it is not urgent, one of: MARKETS, POLITICS, SECURITY, INTERNATIONAL, JUSTICE, BUSINESS, CLIMATE, HEALTH, ENERGY, INFRASTRUCTURE, TECHNOLOGY, CRYPTO. Military, defence and attacks go in SECURITY; laws, votes and government decisions in POLITICS.
 
 soft: true when an executive tracking geopolitics, security, markets, government policy, energy and major business would not need it: fashion, celebrity, culture, lifestyle, human interest, consumer advice; a commentator's, executive's or celebrity's opinion, proposal or prediction with no decision or event behind it; local crime, shootings, trials or accidents without national significance. False for any military, security or civil-defence alert or warning (even a vague one), the position of a national leader or senior official on war, peace, troops, trade or alliances (even if only reported), congressional or parliamentary action, notable resignations, government decisions and proposals, court rulings on national policy, protests with national impact, wars, mass-casualty events, terrorism, sanctions, markets, energy, and major company or AI-industry news. If unsure, use false.
 
-Return exactly: {"items":[{"n":1,"repeatOf":null,"sentBefore":null,"newFact":null,"compare":null,"older":null,"major":false,"story":null,"soft":false,"urgent":false}]} with one entry per bullet.
+Return exactly: {"items":[{"n":1,"repeatOf":null,"sentBefore":null,"newFact":null,"compare":null,"older":null,"major":false,"story":null,"soft":false,"urgent":false,"section":"SECURITY"}]} with one entry per bullet.
 
 ALREADY SENT (for sentBefore only, do not judge these):
 ${sent.map((b, i) => `S${i + 1}. ${b}`).join('\n') || '(none)'}
@@ -704,7 +718,14 @@ ${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '
       const keep = bullets.find(isMajor) ?? bullets[0];
       bullets.filter(n => n !== keep && !isMajor(n)).forEach(n => drop.set(n, `one line per running story: ${label}`));
     }
-    if (drop.size === 0) return lines.join('\n');
+    // Only an explicit "not urgent" moves a story down; no verdict leaves it there
+    const demoted = new Map();
+    for (let n = 1; n <= storyIdx.length; n++) {
+      const { urgent, section } = verdicts.get(n) || {};
+      if (!drop.has(n) && urgent === false && lines[storyIdx[n - 1]].trim().startsWith('🚨')) demoted.set(storyText(lines[storyIdx[n - 1]]), section);
+    }
+    const settle = text => (demoted.size ? moveOutOfUrgent(tidyLayout(text), demoted, 'not urgent') : text);
+    if (drop.size === 0) return settle(lines.join('\n'));
     if (drop.size >= storyIdx.length) throw new Error('review would remove every story');
 
     const dropLines = new Set();
@@ -713,7 +734,7 @@ ${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '
       dropLines.add(i);
       console.log(`[${new Date().toISOString()}] Review dropped #${n} (${reason}): "${lines[i].trim().slice(0, 100)}"`);
     }
-    return removeEmptyHeaders(lines.filter((_, i) => !dropLines.has(i))).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    return settle(removeEmptyHeaders(lines.filter((_, i) => !dropLines.has(i))).join('\n').replace(/\n{3,}/g, '\n\n').trim());
   } catch (err) {
     console.error(`[gemini] Brief review skipped: ${err.message}`);
     return briefText;

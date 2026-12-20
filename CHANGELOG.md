@@ -27,6 +27,7 @@ All notable changes to this project will be documented here.
 - Tweet source switched from twitterapi.io (permanently shut down 2026-12-19) to TwitterAPIs (twitterapis.com)
 
 ### Fixed
+- Items the AI review marks as not urgent move from Urgent down to their normal section
 - The AI review now checks for repeats across the last 5 days of sent briefs (was about 16 hours), so a vote or announcement is not sent again days later with extra detail. New attacks, next steps and higher counts still go out
 - A line that joins two separate stories is split, and each half is checked for repeats on its own
 - The outcome or a higher death toll of a story already sent is always reported, not treated as a repeat
