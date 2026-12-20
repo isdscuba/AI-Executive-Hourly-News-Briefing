@@ -26,6 +26,11 @@ All notable changes to this project will be documented here.
 - Tweet source switched from twitterapi.io (permanently shut down 2026-12-19) to TwitterAPIs (twitterapis.com)
 
 ### Fixed
+- The outcome or a higher death toll of a story already sent is always reported, not treated as a repeat
+- Stories that rest on ZeroHedge alone are credited and kept out of Urgent
+- Events more than a day old give the day, and a day the source does not give is removed
+- Similar events (two boat strikes) are kept apart instead of being merged into one
+- A running story gets one line per brief unless there is a major development
 - Morning brief no longer loses overnight stories: the prompt's 2-hour rule is gone and the per-source limit is 100 (was 40)
 - Items are scored for importance first, so top stories are no longer skipped at random (3 Gemini calls at most)
 - Claims by governments, militaries and state media are attributed, and unproven allegations stay out of Urgent

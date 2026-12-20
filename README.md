@@ -143,8 +143,9 @@ node-cron (schedule check)
   → load data/state.json (last 3 briefs + tweet sets, for dedup)
   → filter: timestamp filter → tweet-text dedup against last 3 runs
   → write the brief (story exclusion list: last 8 briefs)
-  → Gemini 2.5 Flash scores every item, then writes from the best 60
-  → Gemini 2.5 Flash review: drops repeats (in this brief or recent ones) and soft news
+  → Gemini 2.5 Flash scores every item, flags outcomes and higher tolls of stories already sent, then writes from the best 60
+  → Gemini 2.5 Flash review: drops repeats (in this brief or recent ones), extra lines on a running story, and soft news
+  → ZeroHedge-only stories are credited and moved out of Urgent
   → Telegram sendMessage
   → save to data/state.json (rolling history, max 3 entries each)
 ```

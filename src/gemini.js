@@ -26,9 +26,11 @@ const STOPWORDS = new Set([
 /**
  * Strips bullets that either have no [Tx] citation or whose cited tweet(s)
  * share fewer than 2 content words with the bullet text.
- * Returns the brief with all citation tags removed.
+ * Returns the brief with all citation tags removed. The tags are the only link
+ * back to the sources, so what later steps need to know about a story is noted
+ * in `marks`: { zeroHedgeOnly, updates }, two sets of story texts.
  */
-function verifyCitations(briefText, allTweets) {
+function verifyCitations(briefText, allTweets, marks = { zeroHedgeOnly: new Set(), updates: new Set() }) {
   const CITE_RE = /\s*\[T\d+(?:,\s*T\d+)*\]/g;
   // A single well-formed citation bracket, used to reject brackets that
   // merely start with "[Tx" but contain other text — e.g. a model
@@ -107,7 +109,14 @@ function verifyCitations(briefText, allTweets) {
       return contentWords.filter(w => tLow.includes(w)).length >= 2;
     });
 
-    return verified ? fixCredits(line.replace(CITE_RE, ''), indices.map(i => allTweets[i]).filter(Boolean)) : null;
+    if (!verified) return null;
+    const cited = indices.map(i => allTweets[i]).filter(Boolean);
+    let story = dropInventedDays(fixCredits(line.replace(CITE_RE, ''), cited), cited);
+    const zeroHedgeOnly = cited.every(t => authorOf(t).toLowerCase() === 'zerohedge');
+    if (zeroHedgeOnly) story = creditZeroHedge(story);
+    if (zeroHedgeOnly) marks.zeroHedgeOnly.add(storyText(story));
+    if (cited.some(t => t.updates)) marks.updates.add(storyText(story));
+    return story;
   });
 
   // Global safety net: strip any [Tx] tags that weren't caught per-line,
@@ -118,6 +127,45 @@ function verifyCitations(briefText, allTweets) {
     .replace(CITE_RE, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+const authorOf = tweet => String(tweet.author?.userName || tweet.author || '');
+const storyText = line => line.trim().replace(/^(?:[*•-]\s+|🚨\s*)+/, '');
+
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const dayIn = (date, timeZone) => new Date(date).toLocaleDateString('en-US', { weekday: 'long', timeZone });
+
+/** Removes "on Friday" when no cited item mentions Friday or was posted on one. */
+function dropInventedDays(line, citedTweets) {
+  return DAYS.reduce((text, day) => {
+    const known = citedTweets.some(t => new RegExp(`\\b${day.slice(0, 3)}(?:\\b|${day.slice(3)})`, 'i').test(t.text)
+      || (Date.parse(t.createdAt) && [dayIn(t.createdAt, 'UTC'), dayIn(t.createdAt, 'America/New_York')].includes(day)));
+    if (known) return text;
+    const fixed = text.replace(new RegExp(`,? (?:on|late|early|since) ${day}(?: (?:morning|afternoon|evening|night))?\\b`, 'g'), '');
+    if (fixed !== text) console.log(`[${new Date().toISOString()}] Day not in the source removed (${day}): "${fixed.trim().slice(0, 100)}"`);
+    return fixed;
+  }, line);
+}
+
+// ZeroHedge mostly retells other outlets' stories, often days later. Credit the
+// outlet it names, or else ZeroHedge itself.
+function creditZeroHedge(line) {
+  if (/zero ?hedge/i.test(line) || OUTLETS.some(([name]) => line.includes(name))) return line;
+  return `${line.trimEnd().replace(/[.\s]+$/, '')}, ZeroHedge reports.`;
+}
+
+/** Moves stories that rest on ZeroHedge alone out of URGENT. Expects tidyLayout() output. */
+function demoteZeroHedge(briefText, zeroHedgeOnly) {
+  const lines = briefText.split('\n');
+  const moved = lines.filter(l => l.startsWith('🚨 ') && zeroHedgeOnly.has(storyText(l)));
+  if (moved.length === 0) return briefText;
+  moved.forEach(l => console.log(`[${new Date().toISOString()}] Moved out of Urgent (ZeroHedge only): "${l.slice(0, 100)}"`));
+  const rest = removeEmptyHeaders(lines.filter(l => !moved.includes(l)));
+  const stories = moved.map(l => `* ${storyText(l)}`);
+  const at = rest.indexOf('🌍 INTERNATIONAL');
+  if (at >= 0) rest.splice(at + 1, 0, ...stories);
+  else rest.push(...(rest.includes('KEY INTELLIGENCE:') ? [] : ['KEY INTELLIGENCE:']), '🌍 INTERNATIONAL', ...stories);
+  return tidyLayout(rest.join('\n'));
 }
 
 // Bare section-header lines from the KEY INTELLIGENCE format (see buildPrompt's
@@ -276,7 +324,7 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
   allTweets.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
   const scored = allTweets.length > config.gemini.shortlistAbove;
-  if (scored) allTweets = await shortlistTweets(allTweets);
+  if (scored) allTweets = await shortlistTweets(allTweets, recentBriefs);
 
   const prompt = buildPrompt({ allTweets, currentUtcDatetime: new Date().toISOString(), recentBriefs });
 
@@ -301,8 +349,10 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
     const reason = response.promptFeedback?.blockReason || response.candidates?.[0]?.finishReason || 'unknown reason';
     throw new Error(`Gemini returned no text (${reason})`);
   }
-  const verified = verifyCitations(rawText, allTweets);
-  return tidyLayout(await reviewBrief(dedupeAgainstRecentBriefs(verified, recentBriefs), recentBriefs));
+  const marks = { zeroHedgeOnly: new Set(), updates: new Set() };
+  const verified = verifyCitations(rawText, allTweets, marks);
+  const reviewed = await reviewBrief(dedupeAgainstRecentBriefs(verified, recentBriefs, marks.updates), recentBriefs);
+  return demoteZeroHedge(tidyLayout(reviewed), marks.zeroHedgeOnly);
 }
 
 /**
@@ -310,11 +360,15 @@ async function generateBrief(strippedBatches, { modelOverride, recentBriefs = []
  * every item 0-5, then pass on only the best, flagging the top ones as
  * must-cover: the 4s and 5s on a normal run, only the 5s when there are too
  * many of those (overnight). Keeps the input order.
+ * It also spots items giving the outcome or a higher toll of a story already
+ * sent. Those are must-cover too, whatever their score, and carry the sent
+ * story in `updates`; otherwise the writer takes them for repeats.
  * If scoring fails, the writer gets the full list as before.
  */
 const MAX_MUST_COVER = 20; // items, so roughly 10-15 distinct stories
 
-async function shortlistTweets(allTweets) {
+async function shortlistTweets(allTweets, recentBriefs = []) {
+  const sent = (recentBriefs || []).flatMap(extractBullets).map(storyText);
   const prompt = `You are the news desk editor for a C-suite intelligence brief. Score EVERY numbered item for importance and return JSON only.
 
 5 = top story the brief must carry: war or major military action, mass-casualty event or major natural disaster, central bank decision or major market shock, sabotage (including of cables, pipelines or power grids) or terrorism, a major government decision affecting other countries or markets, the resignation, dismissal or death of a head of government, minister, top commander or comparably prominent figure.
@@ -324,10 +378,18 @@ async function shortlistTweets(allTweets) {
 0 = sport (including sporting sanctions and eligibility), celebrity, culture, lifestyle, opinion, advice, promotion.
 Use 5 sparingly: about 10 separate stories at most. Judge by importance, not by how recent the item is. Score repeats of a story the same.
 
-Return exactly: {"scores":[[1,3],[2,0]]} as [item number, score], one pair for each of the ${allTweets.length} items, in order.
+updates: also compare EVERY item with ALREADY SENT (at the end) and list each item that moves on a sent story in one of these two ways:
+- outcome: something sent as planned, expected, due or pending has now happened or been decided. was = the sent words, now = the item's words (was "will execute three men", now "executes"; was "vote due", now "vote passes").
+- toll: the item gives MORE dead for the SAME event. was and now = the two death tolls, as numbers (was 5, now 7).
+It must be the same event in the same place. Another event of the same kind is never an update: a second boat strike, a new attack on the same city, another protest. New details, reactions and repeats do not count either. Skip it if any sent story already gives that outcome or toll. Short headlines count as much as long items. List every item that reports the update.
+
+Return exactly: {"updates":[{"item":7,"sent":"S3","kind":"toll","was":5,"now":7}],"scores":[[1,3],[2,0]]}, with scores as [item number, score], one pair for each of the ${allTweets.length} items, in order.
 
 ITEMS:
-${allTweets.map((t, i) => `${i + 1}. ${t.text.slice(0, 280)}`).join('\n')}`;
+${allTweets.map((t, i) => `${i + 1}. ${t.text.slice(0, 280)}`).join('\n')}
+
+ALREADY SENT, newest first (for updates only, do not score these):
+${sent.map((b, i) => `S${i + 1}. ${b}`).join('\n') || '(none)'}`;
 
   try {
     const model = getGenAI().getGenerativeModel({
@@ -336,26 +398,38 @@ ${allTweets.map((t, i) => `${i + 1}. ${t.text.slice(0, 280)}`).join('\n')}`;
         temperature: 0,
         responseMimeType: 'application/json',
         maxOutputTokens: 16384,
-        thinkingConfig: { thinkingBudget: 0 },
+        thinkingConfig: { thinkingBudget: 2048 },
       },
     });
     const result = await model.generateContent(prompt);
     // Read the pairs directly: one slip in a long reply would fail JSON.parse
-    const pairs = result.response.text().matchAll(/\[\s*(\d+)\s*,\s*([0-5])\s*\]/g);
+    const reply = result.response.text();
+    const updates = new Map((reply.match(/\{[^{}]*"item"[^{}]*\}/g) || [])
+      .flatMap(o => { try { return [JSON.parse(o)]; } catch { return []; } })
+      .map(u => ({ ...u, sentStory: sent[String(u.sent).replace(/^S/i, '') - 1] }))
+      // A toll must really be higher than one already sent, or it is another event
+      .filter(u => u.sentStory && (u.kind === 'outcome' || (u.kind === 'toll' && u.was > 0 && u.now > u.was)))
+      .map(u => [u.item, u.sentStory]));
+    const pairs = reply.matchAll(/\[\s*(\d+)\s*,\s*([0-5])\s*\]/g);
     const scores = new Map([...pairs].map(([, n, score]) => [Number(n), Number(score)]));
     if (scores.size < allTweets.length * 0.9) throw new Error(`only ${scores.size} of ${allTweets.length} items scored`);
 
     const scored = allTweets.map((tweet, i) => ({ tweet, i, score: scores.get(i + 1) ?? 3 }));
+    const isUpdate = s => updates.has(s.i + 1);
     const best = scored
-      .filter(s => s.score >= 2)
-      .sort((a, b) => b.score - a.score || a.i - b.i)
+      .filter(s => s.score >= 2 || isUpdate(s))
+      .sort((a, b) => isUpdate(b) - isUpdate(a) || b.score - a.score || a.i - b.i)
       .slice(0, config.gemini.shortlistSize)
       .sort((a, b) => a.i - b.i);
     if (best.length === 0) throw new Error('no items scored as news');
     const mustCover = best.filter(s => s.score >= 4).length <= MAX_MUST_COVER ? 4 : 5;
-    const top = best.filter(s => s.score >= mustCover).length;
+    const isTop = s => s.score >= mustCover || isUpdate(s);
+    const top = best.filter(isTop).length;
+    best.filter(isUpdate).forEach(s => console.log(`[${new Date().toISOString()}] Update: "${s.tweet.text.slice(0, 80)}" moves on "${updates.get(s.i + 1).slice(0, 80)}"`));
     console.log(`[${new Date().toISOString()}] Shortlist: ${allTweets.length} items → ${best.length} (${top} top-story items)`);
-    return best.map(s => (s.score >= mustCover ? { ...s.tweet, topStory: true } : s.tweet));
+    return best.map(s => (isTop(s)
+      ? { ...s.tweet, topStory: true, ...(isUpdate(s) && { updates: updates.get(s.i + 1) }) }
+      : s.tweet));
   } catch (err) {
     console.error(`[gemini] Shortlist skipped, using all items: ${err.message}`);
     return allTweets;
@@ -415,19 +489,23 @@ async function reviewBrief(briefText, recentBriefs = []) {
 
   const prompt = `You are the final editor of a C-suite intelligence brief. Judge EVERY numbered bullet, in order, and return JSON only.
 
-For each bullet return {"n": <number>, "repeatOf": <number or null>, "sentBefore": <"S1"-style string or null>, "newFact": <text or null>, "soft": <true or false>, "urgent": <true or false>}.
+For each bullet return {"n": <number>, "repeatOf": <number or null>, "sentBefore": <"S1"-style string or null>, "newFact": <text or null>, "major": <true or false>, "story": <label or null>, "soft": <true or false>, "urgent": <true or false>}.
 
 repeatOf: set it when this bullet is about the SAME underlying event, announcement or deal as another bullet, even when worded differently, seen from another angle, or naming different people (for example "PM announces plan to abolish the Lords" and "Britain moves to scrap its upper house"). Keep the most specific bullet of the group (names, numbers, places) with repeatOf null, and point the others at it. Separate events in the same war, country or topic are NOT repeats: strikes on two different targets are two stories. If unsure, use null.
 
 sentBefore: the number of the ALREADY SENT story (S1, S2...) that covers the SAME event, else null. A different event in the same war, country or topic is NOT the same event.
 
-newFact: only when sentBefore is set. Quote the words in this bullet that report something which happened or became known since that story: a higher toll, a new decision, a new suspect or culprit, an arrest, a response, a next step. null when the bullet only restates, rewords, rounds or shortens what was already sent, or only adds background or a source name. The same toll in vaguer words ("scores injured" after "more than 60 injured") is null.
+newFact: only when sentBefore is set. Quote the words in this bullet that report something which happened or became known since that story: a higher toll, a new decision, a new suspect or culprit, an arrest, a response, a next step, or something sent as planned or expected that has now happened ("executed three men" after "will execute three men"). null when the bullet only restates, rewords, rounds or shortens what was already sent, or only adds background or a source name. The same toll in vaguer words ("scores injured" after "more than 60 injured") is null.
+
+major: only when newFact is set. true when newFact changes the picture: an outcome, people killed or a higher death toll, a decision, a city or region losing power, a new country or leader drawn in. false for more of the same: further strikes on the same target, more footage or damage detail, how long it has gone on, another statement.
+
+story: when two or more bullets belong to one specific ongoing story (one target under repeated attack, one protest movement, one dispute, one bill), give them all the same short label, for example "Crimea bridge attacks". A whole war, country or topic is not a story. Otherwise null.
 
 urgent: true only for strikes or attacks with casualties or significant damage, mass-casualty events (including a state being officially blamed for one), record-breaking market moves, or imminent major threats.
 
 soft: true when an executive tracking geopolitics, security, markets, government policy, energy and major business would not need it: fashion, celebrity, culture, lifestyle, human interest, consumer advice; a commentator's, executive's or celebrity's opinion, proposal or prediction with no decision or event behind it; local crime, shootings, trials or accidents without national significance. False for any military, security or civil-defence alert or warning (even a vague one), the position of a national leader or senior official on war, peace, troops, trade or alliances (even if only reported), congressional or parliamentary action, notable resignations, government decisions and proposals, court rulings on national policy, protests with national impact, wars, mass-casualty events, terrorism, sanctions, markets, energy, and major company or AI-industry news. If unsure, use false.
 
-Return exactly: {"items":[{"n":1,"repeatOf":null,"sentBefore":null,"newFact":null,"soft":false,"urgent":false}]} with one entry per bullet.
+Return exactly: {"items":[{"n":1,"repeatOf":null,"sentBefore":null,"newFact":null,"major":false,"story":null,"soft":false,"urgent":false}]} with one entry per bullet.
 
 ALREADY SENT (for sentBefore only, do not judge these):
 ${sent.map((b, i) => `S${i + 1}. ${b}`).join('\n') || '(none)'}
@@ -473,6 +551,20 @@ ${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '
         drop.set(repeatOf, `moved up to urgent slot #${n}`);
       }
     }
+    // A story already running gets one line per brief. Only bullets that follow up
+    // on a sent story can go, and a major development always stays.
+    const running = new Map(); // story label → bullet numbers still standing
+    for (let n = 1; n <= storyIdx.length; n++) {
+      const { story, sentBefore } = verdicts.get(n) || {};
+      if (drop.has(n) || !story || story === 'null' || !sentBefore || sentBefore === 'null') continue;
+      const label = String(story).toLowerCase();
+      running.set(label, [...(running.get(label) || []), n]);
+    }
+    for (const [label, bullets] of running) {
+      const isMajor = n => verdicts.get(n).major === true;
+      const keep = bullets.find(isMajor) ?? bullets[0];
+      bullets.filter(n => n !== keep && !isMajor(n)).forEach(n => drop.set(n, `one line per running story: ${label}`));
+    }
     if (drop.size === 0) return briefText;
     if (drop.size >= storyIdx.length) throw new Error('review would remove every story');
 
@@ -498,9 +590,11 @@ ${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '
  * differently") that lets genuinely-repeated stories slip through. Runs
  * after verifyCitations so it compares the final, citation-verified bullet
  * text. Re-runs removeEmptyHeaders() since dropping a bullet can leave its
- * section header empty.
+ * section header empty. Stories in `updates` are not compared with recent
+ * briefs: "executes three men" shares nearly every word with "will execute
+ * three men". reviewBrief() still judges them.
  */
-function dedupeAgainstRecentBriefs(briefText, recentBriefs) {
+function dedupeAgainstRecentBriefs(briefText, recentBriefs, updates = new Set()) {
   const oldBullets = (recentBriefs || []).flatMap(extractBullets);
 
   const lines = briefText.split('\n');
@@ -529,7 +623,7 @@ function dedupeAgainstRecentBriefs(briefText, recentBriefs) {
   for (const idx of candidateIdx) {
     const bullet = lines[idx].trim();
     // Against stories already sent in recent briefs.
-    if (oldBullets.length > 0) {
+    if (oldBullets.length > 0 && !updates.has(storyText(bullet))) {
       const { dropped } = dedupeBulletsAgainstText([bullet], oldBullets, threshold, config.dedup.crossBriefOverlap);
       if (dropped.length > 0) { report(dropped[0], idx, ''); continue; }
     }
@@ -550,7 +644,7 @@ function buildPrompt({ allTweets, currentUtcDatetime, recentBriefs = [] }) {
   const numberedTweets = allTweets
     .map((t, i) => {
       const author = (typeof t.author === 'object' ? t.author?.userName : t.author) || 'unknown';
-      return `[T${i + 1}]${t.topStory ? ' [TOP STORY]' : ''} @${author} [${t.createdAt}]: ${t.text}`;
+      return `[T${i + 1}]${t.topStory ? ' [TOP STORY]' : ''}${t.updates ? ' [UPDATE]' : ''} @${author} [${t.createdAt}]: ${t.text}`;
     })
     .join('\n\n');
 
@@ -559,18 +653,23 @@ function buildPrompt({ allTweets, currentUtcDatetime, recentBriefs = [] }) {
     ? 'TOP STORIES: Tweets marked [TOP STORY] were picked by the news desk. Every distinct story among them MUST appear in the brief, once, unless it is on the STORY EXCLUSION LIST. Write these first, then fill the rest. Never print the [TOP STORY] marker.\n\n'
     : '';
 
+  const updateRule = allTweets.some(t => t.updates)
+    ? `UPDATES: Tweets marked [UPDATE] give the outcome or a higher death toll of a story already sent. They are news, NOT repeats: the STORY EXCLUSION LIST does not apply to them. Each MUST appear, leading with what has changed. Never print the [UPDATE] marker.
+${allTweets.map((t, i) => (t.updates ? `- [T${i + 1}] moves on: "${t.updates}"` : null)).filter(Boolean).join('\n')}\n\n`
+    : '';
+
   const topStoryChecklist = topStoryRule
-    ? `\n\nFINAL CHECK — the brief must cover each of these top stories (merge tweets about the same event; skip any on the STORY EXCLUSION LIST):\n${allTweets
-      .map((t, i) => (t.topStory ? `- [T${i + 1}] ${t.text.slice(0, 120)}` : null)).filter(Boolean).join('\n')}`
+    ? `\n\nFINAL CHECK — the brief must cover each of these top stories (merge tweets about the same event; skip any on the STORY EXCLUSION LIST unless it is an [UPDATE]):\n${allTweets
+      .map((t, i) => (t.topStory ? `- [T${i + 1}] ${t.updates ? '[UPDATE] ' : ''}${t.text.slice(0, 120)}` : null)).filter(Boolean).join('\n')}`
     : '';
 
   return `You are an Executive Intelligence Analyst producing a real-time situational awareness briefing for C-suite leadership.
 
 MISSION: Analyse ONLY the tweet dataset below. No outside information. No knowledge from training data.
 
-${deduplicationSection}TIME WINDOW: The time now is ${currentUtcDatetime} (UTC). None of the tweets below has been covered yet. They may span a whole night, and a few may be several hours old because a source was late. Judge tweets by importance, not age: never discard one for being several hours old. When tweets on the same story conflict, use the latest.
+${deduplicationSection}TIME WINDOW: The time now is ${new Date(currentUtcDatetime).toUTCString()}. None of the tweets below has been covered yet. They may span a whole night, and a few may be several hours old because a source was late. Judge tweets by importance, not age: never discard one for being several hours old. When tweets on the same story conflict, use the latest.
 
-${topStoryRule}🔒 INTELLIGENCE RULES
+${topStoryRule}${updateRule}🔒 INTELLIGENCE RULES
 
 Grounding: Every fact must come directly from tweet text. Keep who did what exactly as the tweet has it: "vessels entered Yemeni waters" must not become "Yemeni forces entered waters". If the tweet does not say who, do not guess. No extrapolation. No hallucination. NEVER include a specific number — price, percentage, statistic, or figure — unless that exact number appears verbatim in a tweet. SPECIFICALLY FORBIDDEN: commodity settlement prices ("Brent Crude at $X.XX per barrel", "WTI at $X.XX") — these synthetic summaries are never in the tweet dataset. Tweets below are listed most-recent-first; when multiple tweets report different values for the same metric (e.g. a commodity price), use only the value from the most recently timestamped one.
 
@@ -583,6 +682,14 @@ Nuance: Use "reports indicate" / "claims" when the source hedges. Never upgrade 
 Attribution: Name the source inside the sentence for any claim by a government, military, militant group or state media about its own actions, its enemy's losses, or an event nobody else has confirmed ("Ukraine's General Staff says Russia lost…", "Iranian state media report four tankers ablaze…", "The Houthis claim…"). Never state such a claim as plain fact. When a tweet says a story comes from another outlet's report or from unnamed officials, name that outlet and keep the hedge ("The New York Times reports US officials blame…", "…, Bloomberg reports"). Never write that officials "state" or "confirm" something a tweet only says they "are said to" believe. If the tweet only says "report" without naming the outlet, write "according to a report": never guess an outlet. Do not credit the account that posted a tweet.
 
 Specifics: Give both killed and wounded when the tweets do. Say what happened and when instead of vague phrases like "previous regional attacks"; keep dates such as "next month".
+
+Dates: When the event itself happened more than 24 hours ago, the sentence must say when ("on Friday"), even if the tweet is new. Retellings often appear a day or two late. Use only a day the tweet's text gives; never work one out or guess it.
+
+One event per sentence: Never join two stories with "while", "as" or "and", even when they share a country, leader or topic.
+
+Separate events: Before merging tweets, compare their day, place and toll. If any of these differ, they describe different events: a Monday ferry fire off Greece with three rescued and a Tuesday ferry fire off Turkey with four dead are two fires, never one with "four dead and three rescued". Two similar events (two boat strikes, two explosions, two tanker attacks) are two stories. Give each its own bullet with its own place and its day if known, never joined in one sentence, and write the second so nobody could take it for the first: never "the strike" or "the attack". Never carry a toll, place or detail from one to the other.
+
+ZeroHedge: It retells other outlets' stories. When other tweets report the same event, cite them too. When @zerohedge is the only source, name the outlet it credits, or write "ZeroHedge reports", and never put the story in URGENT.
 
 People: Never add a title, role, party or first name that the tweets do not give. Your own knowledge of who holds which office is out of date. If the tweet says only "Eisenkot", write "Eisenkot".
 
@@ -636,6 +743,9 @@ BEFORE YOU ANSWER, check every bullet:
 - The one doing the action is the one the tweet names, not a guess.
 - The tweet says "report", "reportedly" or "sources"? Then the bullet must hedge too.
 - The tweet says the event is over or contained? Then say so, and keep it out of URGENT unless people were killed.
+- The tweet says the event was on an earlier day? Then the bullet must give that day. No day in the tweet? Then none in the bullet.
+- It cites several tweets? Then they must all be about one event, with the same day and place. If one gives a different day, place or toll, take it out of this bullet.
+- It joins two stories with "while", "as" or "and"? Then keep only the main one.
 - It names the country or place, and the person if the tweet names them.`;
 }
 
@@ -649,4 +759,5 @@ module.exports = {
   verifyCitations,
   extractBullets,
   dedupeAgainstRecentBriefs,
+  demoteZeroHedge,
 };

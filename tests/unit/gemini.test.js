@@ -71,7 +71,7 @@ describe('generateBrief — prompt construction', () => {
   it('includes current UTC datetime', async () => {
     await generateBrief(BATCHES);
     const [prompt] = mockGenerateContent.mock.calls[0];
-    expect(prompt).toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    expect(prompt).toMatch(/\w{3}, \d{2} \w{3} \d{4} \d{2}:\d{2}:\d{2} GMT/);
   });
 });
 
@@ -147,7 +147,7 @@ describe('buildPrompt', () => {
 
   it('injects current UTC datetime', () => {
     const prompt = buildPrompt({ ...base, recentBriefs: [] });
-    expect(prompt).toContain('2026-03-31T18:00:00.000Z');
+    expect(prompt).toContain('Tue, 31 Mar 2026 18:00:00 GMT');
   });
 
   it('contains hard character limit constraint', () => {
@@ -513,5 +513,87 @@ describe('tidyLayout', () => {
     expect(tidyLayout(tidy)).toBe(tidy);
     expect(tidyLayout(`${tidy}\n\nKEY INTELLIGENCE:\n`)).toBe(tidy);
     expect(tidyLayout('🚨 URGENT DEVELOPMENTS:\n\nKEY INTELLIGENCE:')).toBe('');
+  });
+});
+
+describe('follow-ups, ZeroHedge, separate events and running stories (2026-12-20)', () => {
+  const config = require('../../src/config');
+  const { shortlistTweets, demoteZeroHedge, reviewBrief } = require('../../src/gemini');
+  const saved = { ...config.gemini };
+  const reply = text => mockGenerateContent.mockResolvedValueOnce({ response: { text: () => text } });
+  const sent = ['KEY INTELLIGENCE:\n* Jordan will execute three men over a church attack.\n* Five killed in Bangladesh clashes.'];
+  const item = (text, author = 'Reuters', createdAt = '2026-12-20T03:10:00Z') => ({ text, author, createdAt });
+
+  beforeEach(() => {
+    mockGenerateContent.mockReset();
+    Object.assign(config.gemini, { shortlistAbove: 3, shortlistSize: 2, reviewModel: 'gemini-2.5-flash' });
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => { Object.assign(config.gemini, saved); jest.restoreAllMocks(); });
+
+  const items = ['Jordan executes three men over church attack', 'Seven killed in Bangladesh', 'rate hike', 'boat strike kills four'].map(t => item(t));
+  const scores = '"scores":[[1,1],[2,3],[3,5],[4,5]]';
+
+  it('makes an outcome or a higher toll must-cover, whatever its score', async () => {
+    reply(`{"updates":[{"item":1,"sent":"S1","kind":"outcome","was":"will execute","now":"executes"},{"item":2,"sent":"S2","kind":"toll","was":5,"now":7}],${scores}}`);
+    const out = await shortlistTweets(items, sent);
+    expect(out.map(t => t.text)).toEqual([items[0].text, items[1].text]);
+    expect(out[0]).toMatchObject({ topStory: true, updates: 'Jordan will execute three men over a church attack.' });
+    const prompt = buildPrompt({ allTweets: out, currentUtcDatetime: 'now', recentBriefs: sent });
+    expect(prompt).toContain('[T1] [TOP STORY] [UPDATE] @Reuters');
+    expect(prompt).toContain('- [T1] moves on: "Jordan will execute');
+  });
+
+  it('ignores updates with no higher toll or no matching sent story', async () => {
+    reply(`{"updates":[{"item":2,"sent":"S2","kind":"toll","was":5,"now":5},{"item":4,"sent":"S2","kind":"toll","was":0,"now":4},{"item":1,"sent":"S9","kind":"outcome"}],${scores}}`);
+    const out = await shortlistTweets(items, sent);
+    expect(out.map(t => t.text)).toEqual(['rate hike', 'boat strike kills four']);
+    expect(out.some(t => t.updates)).toBe(false);
+  });
+
+  it('does not let the word-overlap check drop an update', () => {
+    const brief = 'KEY INTELLIGENCE:\n\n* Jordan has executed three men over a church attack.';
+    const old = ['* Jordan to execute three men over a church attack.'];
+    expect(dedupeAgainstRecentBriefs(brief, old)).not.toContain('Jordan');
+    expect(dedupeAgainstRecentBriefs(brief, old, new Set(['Jordan has executed three men over a church attack.']))).toContain('Jordan');
+  });
+
+  it('credits ZeroHedge-only stories, unless the outlet it retells is named', () => {
+    const zh = [item('Japan megaquake warning after Hokkaido earthquake', 'zerohedge'), item('Marines to Guantanamo, Wall Street Journal reported', 'zerohedge'), item('Japan megaquake warning', 'Reuters')];
+    const marks = { zeroHedgeOnly: new Set(), updates: new Set() };
+    const out = verifyCitations('KEY INTELLIGENCE:\n* Japan issued a megaquake warning. [T1]\n* Marines go to Guantanamo, the Wall Street Journal reports. [T2]\n* Japan megaquake warning issued. [T1,T3]', zh, marks);
+    expect(out).toContain('* Japan issued a megaquake warning, ZeroHedge reports.');
+    expect(out).toContain('* Marines go to Guantanamo, the Wall Street Journal reports.');
+    expect(out).toContain('* Japan megaquake warning issued.');
+    expect([...marks.zeroHedgeOnly]).toHaveLength(2);
+  });
+
+  it('moves ZeroHedge-only stories out of Urgent', () => {
+    const only = new Set(['Quake warning, ZeroHedge reports.']);
+    expect(demoteZeroHedge('🚨 URGENT DEVELOPMENTS:\n\n🚨 Quake warning, ZeroHedge reports.\n\n🚨 Strike kills 7.\n\nKEY INTELLIGENCE:\n\n🌍 INTERNATIONAL\n* Other.', only))
+      .toBe('🚨 URGENT DEVELOPMENTS:\n\n🚨 Strike kills 7.\n\nKEY INTELLIGENCE:\n\n🌍 INTERNATIONAL\n* Quake warning, ZeroHedge reports.\n* Other.');
+    expect(demoteZeroHedge('🚨 URGENT DEVELOPMENTS:\n\n🚨 Quake warning, ZeroHedge reports.', only))
+      .toBe('KEY INTELLIGENCE:\n\n🌍 INTERNATIONAL\n* Quake warning, ZeroHedge reports.');
+  });
+
+  it('removes a day the source does not give', () => {
+    const src = [item('Bangladesh security forces clashed with supporters', 'AP', '2026-12-20T04:39:00Z'), item('Boat strike on Friday evening off South America', 'WSJ', '2026-12-20T04:39:00Z')];
+    const out = verifyCitations('KEY INTELLIGENCE:\n* Bangladesh security forces clashed with supporters on Friday. [T1]\n* Bangladesh supporters clashed on Saturday. [T1]\n* Boat strike off South America on Friday. [T2]', src);
+    expect(out).toContain('clashed with supporters.');
+    expect(out).toContain('clashed on Saturday.');
+    expect(out).toContain('South America on Friday.');
+  });
+
+  it('gives a running story one line, but keeps major developments and new events', async () => {
+    const brief = 'KEY INTELLIGENCE:\n* Bridge hit again.\n* Crimea loses power.\n* More bridge damage seen.\n* Separate new event.';
+    const v = (n, major, sentBefore = 'S1') => ({ n, repeatOf: null, sentBefore, newFact: sentBefore && 'x', major, story: 'Bridge attacks', soft: false });
+    reply(JSON.stringify({ items: [v(1, false), v(2, true), v(3, false), v(4, false, null)] }));
+    const out = await reviewBrief(brief, ['* Bridge attacked.']);
+    expect(out).toContain('Crimea loses power');
+    expect(out).toContain('Separate new event');
+    expect(out).not.toMatch(/Bridge hit again|More bridge damage/);
+    reply(JSON.stringify({ items: [v(1, false), v(2, false), v(3, false), v(4, false, null)] }));
+    expect(await reviewBrief(brief, ['* Bridge attacked.'])).toContain('Bridge hit again');
   });
 });
