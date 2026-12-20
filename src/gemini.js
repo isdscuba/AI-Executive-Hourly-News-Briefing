@@ -658,6 +658,10 @@ function buildPrompt({ allTweets, currentUtcDatetime, recentBriefs = [] }) {
 ${allTweets.map((t, i) => (t.updates ? `- [T${i + 1}] moves on: "${t.updates}"` : null)).filter(Boolean).join('\n')}\n\n`
     : '';
 
+  const zeroHedgeRule = allTweets.some(t => authorOf(t).toLowerCase() === 'zerohedge')
+    ? 'ZeroHedge: It retells other outlets\' stories. When other tweets report the same event, cite them too. When @zerohedge is the only source, name the outlet it credits, or write "ZeroHedge reports", and never put the story in URGENT.\n\n'
+    : '';
+
   const topStoryChecklist = topStoryRule
     ? `\n\nFINAL CHECK — the brief must cover each of these top stories (merge tweets about the same event; skip any on the STORY EXCLUSION LIST unless it is an [UPDATE]):\n${allTweets
       .map((t, i) => (t.topStory ? `- [T${i + 1}] ${t.updates ? '[UPDATE] ' : ''}${t.text.slice(0, 120)}` : null)).filter(Boolean).join('\n')}`
@@ -689,9 +693,7 @@ One event per sentence: Never join two stories with "while", "as" or "and", even
 
 Separate events: Before merging tweets, compare their day, place and toll. If any of these differ, they describe different events: a Monday ferry fire off Greece with three rescued and a Tuesday ferry fire off Turkey with four dead are two fires, never one with "four dead and three rescued". Two similar events (two boat strikes, two explosions, two tanker attacks) are two stories. Give each its own bullet with its own place and its day if known, never joined in one sentence, and write the second so nobody could take it for the first: never "the strike" or "the attack". Never carry a toll, place or detail from one to the other.
 
-ZeroHedge: It retells other outlets' stories. When other tweets report the same event, cite them too. When @zerohedge is the only source, name the outlet it credits, or write "ZeroHedge reports", and never put the story in URGENT.
-
-People: Never add a title, role, party or first name that the tweets do not give. Your own knowledge of who holds which office is out of date. If the tweet says only "Eisenkot", write "Eisenkot".
+${zeroHedgeRule}People: Never add a title, role, party or first name that the tweets do not give. Your own knowledge of who holds which office is out of date. If the tweet says only "Eisenkot", write "Eisenkot".
 
 Consolidation: When one event generates multiple tweets, merge ALL into a maximum of 2 bullets. Cite all relevant tweet numbers. Each story appears in exactly ONE section.
 

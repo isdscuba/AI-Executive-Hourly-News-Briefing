@@ -21,13 +21,13 @@ All notable changes to this project will be documented here.
 - Every brief gets a delete-only AI review that removes reworded repeats and soft news
 
 ### Changed
+- ZeroHedge is no longer a source: it mostly retold other outlets' stories, often days late. The rules that credit it and keep it out of Urgent stay in the code in case it returns
 - Twitter is off unless `TWITTER_ENABLED=true`; when on, tweets are added to the news feeds and errors go to the log only
 - Briefs are headed `INTEL BRIEF`
 - Tweet source switched from twitterapi.io (permanently shut down 2026-12-19) to TwitterAPIs (twitterapis.com)
 
 ### Fixed
 - The outcome or a higher death toll of a story already sent is always reported, not treated as a repeat
-- Stories that rest on ZeroHedge alone are credited and kept out of Urgent
 - Events more than a day old give the day, and a day the source does not give is removed
 - Similar events (two boat strikes) are kept apart instead of being merged into one
 - A running story gets one line per brief unless there is a major development

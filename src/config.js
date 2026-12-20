@@ -11,7 +11,7 @@ const config = {
     apiBase: process.env.TWITTER_API_BASE || 'https://api.twitterapis.com/twitter/tweet/advanced_search',
     // 5 account batches executed in parallel
     batches: [
-      ['nexta_tv', 'zerohedge', 'lookner', 'ariehkovler', 'RonFilipkowski', 'maggieNYT', 'TreyYingst'],
+      ['nexta_tv', 'lookner', 'ariehkovler', 'RonFilipkowski', 'maggieNYT', 'TreyYingst'],
       ['Osint613', 'sentdefender', 'IntelCrab', 'bellingcat', 'ELINTNews', 'AuroraIntel', 'IntelPointAlert', 'JakeTapper'],
       ['IntelDoge', 'IntelSky', 'AircraftSpots', 'air_intel', 'Global_MIL_Info', 'Osinttechnical', 'WarSpotting', 'MT_Anderson'],
       ['EretzIsrael', 'gaza_report', 'Israel_Alma_org', 'IsraelRadar_com', 'rawsalerts', 'DanWilliams', 'Tendar', 'FinancialJuice', 'AvivaKlompas', 'BBCBreaking'],
@@ -33,7 +33,6 @@ const config = {
     sources: [
       // Accounts from the Twitter batches that also publish elsewhere
       { type: 'rss', author: 'FinancialJuice', source: 'https://www.financialjuice.com/feed.ashx?xy=rss' },
-      { type: 'rss', author: 'zerohedge', source: 'https://cms.zerohedge.com/fullrss2.xml' },
       { type: 'bluesky', author: 'Reuters', source: 'reuters.com' },
       { type: 'bluesky', author: 'AP', source: 'apnews.com' },
       { type: 'bluesky', author: 'AJEnglish', source: 'aljazeera.com' },

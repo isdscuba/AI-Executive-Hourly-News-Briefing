@@ -10,7 +10,7 @@ The service tracks 40 accounts across 5 batches, all fetched in parallel:
 
 | Batch | Accounts |
 |-------|----------|
-| News & Analysis | nexta_tv, zerohedge, lookner, ariehkovler, RonFilipkowski, maggieNYT, TreyYingst |
+| News & Analysis | nexta_tv, lookner, ariehkovler, RonFilipkowski, maggieNYT, TreyYingst |
 | Intel & OSINT | Osint613, sentdefender, IntelCrab, bellingcat, ELINTNews, AuroraIntel, IntelPointAlert, JakeTapper |
 | Military & Aviation | IntelDoge, IntelSky, AircraftSpots, air_intel, Global_MIL_Info, Osinttechnical, WarSpotting, MT_Anderson |
 | Middle East | EretzIsrael, gaza_report, Israel_Alma_org, IsraelRadar_com, rawsalerts, DanWilliams, Tendar, FinancialJuice, AvivaKlompas, BBCBreaking |
@@ -26,7 +26,7 @@ Twitter is off by default. Set `TWITTER_ENABLED=true` and `TWITTER_API_KEY` in `
 
 ```js
 batches: [
-  ['nexta_tv', 'zerohedge', 'lookner', ...],  // batch 1
+  ['nexta_tv', 'lookner', ...],  // batch 1
   ['Osint613', 'sentdefender', ...],           // batch 2
   // ...
 ],
@@ -145,7 +145,6 @@ node-cron (schedule check)
   → write the brief (story exclusion list: last 8 briefs)
   → Gemini 2.5 Flash scores every item, flags outcomes and higher tolls of stories already sent, then writes from the best 60
   → Gemini 2.5 Flash review: drops repeats (in this brief or recent ones), extra lines on a running story, and soft news
-  → ZeroHedge-only stories are credited and moved out of Urgent
   → Telegram sendMessage
   → save to data/state.json (rolling history, max 3 entries each)
 ```
