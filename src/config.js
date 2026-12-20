@@ -24,6 +24,11 @@ const config = {
   // Primary news sources: free, no API keys (see src/newsFeeds.js)
   newsFeeds: {
     timeoutMs: 20_000,
+    retryDelaysMs: [10_000, 30_000], // waits before retrying the sources that failed
+    // Look this far behind the last run, so stories missed by a failed source or
+    // published late are still picked up. Items already seen are dropped by id, so
+    // keep this well inside what history.maxEntries covers (8 runs, about 16 hours).
+    lookbackMs: 8 * 3_600_000,
     maxPerSource: 100, // newest items kept per source per run; high enough for a full night of Reuters
     sources: [
       // Accounts from the Twitter batches that also publish elsewhere

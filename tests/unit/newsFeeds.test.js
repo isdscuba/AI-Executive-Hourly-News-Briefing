@@ -4,6 +4,7 @@ jest.mock('../../src/config', () => ({
   newsFeeds: {
     timeoutMs: 1000,
     maxPerSource: 2,
+    retryDelaysMs: [1, 1],
     sources: [
       { type: 'rss', author: 'BBCNews', source: 'https://rss.example/feed' },
       { type: 'bluesky', author: 'Reuters', source: 'reuters.com' },
@@ -49,6 +50,18 @@ describe('fetchNewsFeeds', () => {
     fetchMock.mockResponse(async req => (req.url.includes('rss.example') ? rss : JSON.stringify({ feed: [] })));
     const items = await fetchNewsFeeds('2026-12-19T12:00:00Z');
     expect(items.map(i => i.text)).toEqual(['c', 'b']);
+  });
+
+  it('retries only the sources that failed', async () => {
+    let rssCalls = 0;
+    fetchMock.mockResponse(async req => {
+      if (!req.url.includes('rss.example')) return JSON.stringify({ feed: [bskyPost('ok')] });
+      if (++rssCalls === 1) throw new TypeError('fetch failed');
+      return rssItem('back', 'Sat, 19 Dec 2026 13:00:00 GMT');
+    });
+    const items = await fetchNewsFeeds('2026-12-19T12:00:00Z');
+    expect(items.map(i => i.text)).toEqual(['back', 'ok']);
+    expect(fetchMock.mock.calls.length).toBe(3);
   });
 
   it('still returns the other sources when one fails', async () => {

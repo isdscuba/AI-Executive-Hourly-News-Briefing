@@ -349,6 +349,23 @@ describe('reworded duplicates and empty URGENT header (2026-10-20 review)', () =
   });
 });
 
+test('verifyCitations: removes a credit to an outlet the source does not name', () => {
+  const at = new Date().toISOString();
+  const tweets = [
+    { text: 'Israeli intel fed US assessment of dirty bomb threat - report', createdAt: at, author: 'JPost' },
+    { text: 'Russian spies behind blasts at Serbian plant, sources tell NYT', createdAt: at, author: 'KyivIndependent' },
+  ];
+  const out = verifyCitations(['KEY INTELLIGENCE:',
+    '* The New York Times reports that Israeli intel fed a US assessment of a dirty bomb. [T1]',
+    '* Israeli intel fed a US dirty bomb assessment, the New York Times reports. [T1]',
+    '* Israeli intel fed a US dirty bomb assessment, according to the Wall Street Journal. [T1]',
+    '* The New York Times reports Russian spies caused the Serbian plant blasts. [T2]'].join('\n'), tweets);
+  expect(out).toContain('* A report says that Israeli intel');
+  expect(out).toContain('assessment, a report says.');
+  expect(out).toContain('assessment, according to a report.');
+  expect(out).toContain('* The New York Times reports Russian spies');
+});
+
 test('verifyCitations: restores headings that lost their emoji', () => {
   const raw = '🚨 URGENT DEVELOPMENTS:\n\nKEY INTELLIGENCE:\n\nSECURITY:\n* Strike killed twenty people at a northern market. [T1]\n\n**TECH:**\n* Strike killed twenty people near a northern school. [T1]';
   const tweets = [{ text: 'Strike killed twenty people at a northern market near a school', createdAt: new Date().toISOString(), author: 'x' }];
@@ -404,7 +421,7 @@ describe('reviewBrief', () => {
     expect(mockGenerateContent.mock.calls[0][0]).toContain('S1. Drones struck three ships near Romania.');
     reply([{ ...ok(1), sentBefore: 1, newFact: 'a fourth ship sank' }, ok(2), ok(3), ok(4)]);
     expect(await reviewBrief(BRIEF, sent)).toBe(BRIEF);
-    mockGenerateContent.mockResolvedValueOnce({ response: { text: () => '{"items":[{"n":1,"repeatOf":S1,"newFact":null},{"n":2},{"n":3},{"n":4}]}' } });
+    mockGenerateContent.mockResolvedValueOnce({ response: { text: () => '{"items":[{"n":1,"repeatOf":S1,"newFact":null},{"n":2},{"n":3},{"n":4}]}]}' } });
     expect(await reviewBrief(BRIEF, sent)).not.toContain('Ships hit'); // unquoted S1
     reply([{ ...ok(1), sentBefore: 9, newFact: null }, ok(2), ok(3), ok(4)]); // no such story
     expect(await reviewBrief(BRIEF, sent)).toBe(BRIEF);

@@ -107,7 +107,7 @@ function verifyCitations(briefText, allTweets) {
       return contentWords.filter(w => tLow.includes(w)).length >= 2;
     });
 
-    return verified ? line.replace(CITE_RE, '') : null;
+    return verified ? fixCredits(line.replace(CITE_RE, ''), indices.map(i => allTweets[i]).filter(Boolean)) : null;
   });
 
   // Global safety net: strip any [Tx] tags that weren't caught per-line,
@@ -134,6 +134,32 @@ const SECTION_HEADERS = new Set([
 // SECTION_HEADERS lists the bare form — match either.
 function isSectionHeaderLine(trimmedLine) {
   return SECTION_HEADERS.has(trimmedLine) || SECTION_HEADERS.has(trimmedLine.replace(/:\s*$/, ''));
+}
+
+// Outlets the model may credit → how the source item or its account names them
+const OUTLETS = [
+  ['New York Times', /new york times|\bNYT\b/i], ['Washington Post', /washington post|\bWaPo\b/i],
+  ['Wall Street Journal', /wall street journal|\bWSJ\b/i], ['Associated Press', /associated press|\bAP\b/],
+  ['Financial Times', /financial times|\bFT\b/], ['Al Jazeera', /al jazeera|AJEnglish/i],
+  ['Bloomberg', /bloomberg/i], ['Reuters', /reuters/i], ['Axios', /axios/i], ['CNN', /\bCNN\b/], ['Politico', /politico/i],
+];
+
+/**
+ * Replaces a credit to an outlet that none of the cited items mention with
+ * "a report": seen when a headline ended in just "- report" and the model
+ * filled in "The New York Times".
+ */
+function fixCredits(line, citedTweets) {
+  const sources = citedTweets.map(t => `${t.author?.userName || t.author || ''} ${t.text}`).join(' ');
+  return OUTLETS.reduce((text, [name, alias]) => {
+    if (!text.includes(name) || alias.test(sources)) return text;
+    const fixed = text
+      .replace(new RegExp(`\\b(?:[Tt]he )?${name} (?:reports|reported|says|said)\\b`), 'A report says')
+      .replace(new RegExp(`\\baccording to (?:an? |the )?${name}(?: reports?)?\\b`, 'i'), 'according to a report')
+      .replace(/([,;] )A report says/, '$1a report says');
+    console.log(`[${new Date().toISOString()}] Credit to ${name} not in the source: "${fixed.trim().slice(0, 100)}"`);
+    return fixed;
+  }, line);
 }
 
 // The model sometimes drops or alters a heading's emoji ("SECURITY:", "TECH:").
@@ -415,8 +441,11 @@ ${storyIdx.map((i, n) => `${n + 1}. ${lines[i].trim().replace(/^(\*|🚨)\s*/, '
       generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 8192 },
     });
     const result = await model.generateContent(prompt);
-    // The model sometimes forgets the quotes around S numbers
-    const { items } = JSON.parse(result.response.text().replace(/(:\s*)(S\d+)(?=\s*[,}])/g, '$1"$2"'));
+    // Read each verdict on its own: the model sometimes forgets the quotes around
+    // S numbers or adds stray characters after the JSON
+    const items = (result.response.text().replace(/(:\s*)(S\d+)(?=\s*[,}])/g, '$1"$2"').match(/\{[^{}]*\}/g) || [])
+      .flatMap(o => { try { return [JSON.parse(o)]; } catch { return []; } });
+    if (items.length === 0) throw new Error('no readable verdicts');
     const verdicts = new Map(items.map(item => [item.n, item]));
 
     const drop = new Map(); // bullet number → reason
@@ -539,19 +568,19 @@ function buildPrompt({ allTweets, currentUtcDatetime, recentBriefs = [] }) {
 
 MISSION: Analyse ONLY the tweet dataset below. No outside information. No knowledge from training data.
 
-${deduplicationSection}TIME WINDOW: The time now is ${currentUtcDatetime} (UTC). Every tweet below is new since the last brief, which may cover a whole night. Judge tweets by importance, not age: never discard one for being several hours old. When tweets on the same story conflict, use the latest.
+${deduplicationSection}TIME WINDOW: The time now is ${currentUtcDatetime} (UTC). None of the tweets below has been covered yet. They may span a whole night, and a few may be several hours old because a source was late. Judge tweets by importance, not age: never discard one for being several hours old. When tweets on the same story conflict, use the latest.
 
 ${topStoryRule}🔒 INTELLIGENCE RULES
 
-Grounding: Every fact must come directly from tweet text. No extrapolation. No hallucination. NEVER include a specific number — price, percentage, statistic, or figure — unless that exact number appears verbatim in a tweet. SPECIFICALLY FORBIDDEN: commodity settlement prices ("Brent Crude at $X.XX per barrel", "WTI at $X.XX") — these synthetic summaries are never in the tweet dataset. Tweets below are listed most-recent-first; when multiple tweets report different values for the same metric (e.g. a commodity price), use only the value from the most recently timestamped one.
+Grounding: Every fact must come directly from tweet text. Keep who did what exactly as the tweet has it: "vessels entered Yemeni waters" must not become "Yemeni forces entered waters". If the tweet does not say who, do not guess. No extrapolation. No hallucination. NEVER include a specific number — price, percentage, statistic, or figure — unless that exact number appears verbatim in a tweet. SPECIFICALLY FORBIDDEN: commodity settlement prices ("Brent Crude at $X.XX per barrel", "WTI at $X.XX") — these synthetic summaries are never in the tweet dataset. Tweets below are listed most-recent-first; when multiple tweets report different values for the same metric (e.g. a commodity price), use only the value from the most recently timestamped one.
 
 CITATION RULE (hard requirement): Every bullet and every 🚨 URGENT item must end with [Tx] or [Tx,Ty] citing the tweet number(s) from the list below that directly support the claim. Example: "* Iran deal signed, signing ceremony set for June 19. [T47,T79]". If no tweet clearly and directly supports a claim, omit the bullet. Never fabricate a citation. Bullets without a valid citation are stripped automatically before delivery — citation tags themselves are also stripped and will not appear in the final output.
 
 Style: Each bullet must be one complete, informative sentence of 12–20 words. Include the key number, location, or source that makes the item actionable. Active verbs. No filler phrases.
 
-Nuance: Use "reports indicate" / "claims" when the source hedges. Never upgrade tentative info.
+Nuance: Use "reports indicate" / "claims" when the source hedges. Never upgrade tentative info. If a headline ends in "- report" or says "reportedly", "sources say" or "may", your sentence must say so too.
 
-Attribution: Name the source inside the sentence for any claim by a government, military, militant group or state media about its own actions, its enemy's losses, or an event nobody else has confirmed ("Ukraine's General Staff says Russia lost…", "Iranian state media report four tankers ablaze…", "The Houthis claim…"). Never state such a claim as plain fact. When a tweet says a story comes from another outlet's report or from unnamed officials, name that outlet and keep the hedge ("The New York Times reports US officials blame…", "…, Bloomberg reports"). Never write that officials "state" or "confirm" something a tweet only says they "are said to" believe. Do not credit the account that posted a tweet.
+Attribution: Name the source inside the sentence for any claim by a government, military, militant group or state media about its own actions, its enemy's losses, or an event nobody else has confirmed ("Ukraine's General Staff says Russia lost…", "Iranian state media report four tankers ablaze…", "The Houthis claim…"). Never state such a claim as plain fact. When a tweet says a story comes from another outlet's report or from unnamed officials, name that outlet and keep the hedge ("The New York Times reports US officials blame…", "…, Bloomberg reports"). Never write that officials "state" or "confirm" something a tweet only says they "are said to" believe. If the tweet only says "report" without naming the outlet, write "according to a report": never guess an outlet. Do not credit the account that posted a tweet.
 
 Specifics: Give both killed and wounded when the tweets do. Say what happened and when instead of vague phrases like "previous regional attacks"; keep dates such as "next month".
 
@@ -604,6 +633,9 @@ ${numberedTweets}${topStoryChecklist}
 BEFORE YOU ANSWER, check every bullet:
 - Its tweet says another outlet has the story ("Bloomberg is out with…", "The New York Times reports…")? Then the bullet must name that outlet.
 - Its tweet gives both killed and wounded? Then the bullet must give both numbers.
+- The one doing the action is the one the tweet names, not a guess.
+- The tweet says "report", "reportedly" or "sources"? Then the bullet must hedge too.
+- The tweet says the event is over or contained? Then say so, and keep it out of URGENT unless people were killed.
 - It names the country or place, and the person if the tweet names them.`;
 }
 

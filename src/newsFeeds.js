@@ -94,23 +94,35 @@ async function fetchSource({ type, author, source }) {
 
 /**
  * Fetches every news source in parallel and returns items newer than
- * sinceIso. A source that fails is logged and skipped.
+ * sinceIso. Sources that fail are retried (usually a brief connection drop);
+ * any still failing are logged and skipped.
  */
 async function fetchNewsFeeds(sinceIso) {
   const since = new Date(sinceIso);
-  const { sources, maxPerSource } = config.newsFeeds;
+  const { sources, maxPerSource, retryDelaysMs = [] } = config.newsFeeds;
 
-  const results = await Promise.all(sources.map(async src => {
+  const load = async src => {
     try {
       const fresh = (await fetchSource(src))
         .filter(item => item.text && new Date(item.createdAt) > since && !SKIP_SECTIONS.test(item.url || ''))
         .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
       return { src, items: fresh.slice(0, maxPerSource) };
     } catch (err) {
-      console.error(`[feeds] ${src.author} (${src.type}) failed: ${err.message}`);
-      return { src, items: [] };
+      return { src, items: [], error: err.cause?.code || err.message };
     }
-  }));
+  };
+
+  let results = await Promise.all(sources.map(load));
+  for (const delay of retryDelaysMs) {
+    const failed = results.filter(r => r.error).length;
+    if (failed === 0) break;
+    console.log(`[${new Date().toISOString()}] ${failed}/${sources.length} news feeds failed, retrying in ${delay / 1000}s`);
+    await new Promise(resolve => setTimeout(resolve, delay));
+    results = await Promise.all(results.map(r => (r.error ? load(r.src) : r)));
+  }
+  for (const { src, error } of results.filter(r => r.error)) {
+    console.error(`[${new Date().toISOString()}] [feeds] ${src.author} (${src.type}) failed: ${error}`);
+  }
 
   console.log(`[${new Date().toISOString()}] News feeds: ${results.map(r => `${r.src.author} ${r.items.length}`).join(' | ')}`);
   return results.flatMap(r => r.items);

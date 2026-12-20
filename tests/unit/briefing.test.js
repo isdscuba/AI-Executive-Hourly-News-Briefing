@@ -381,7 +381,20 @@ describe('runBriefingPipeline — news feeds', () => {
     const lastRunAt = new Date(Date.now() - 12 * 3_600_000).toISOString();
     getState.mockReturnValue({ lastRunAt, recentBriefs: [], recentTweets: [] });
     await runBriefingPipeline();
-    expect(fetchNewsFeeds).toHaveBeenCalledWith(lastRunAt);
+    const since = new Date(new Date(lastRunAt) - config.newsFeeds.lookbackMs).toISOString();
+    expect(fetchNewsFeeds).toHaveBeenCalledWith(since);
+  });
+
+  it('picks up feed stories an earlier run missed, but not ones it saw', async () => {
+    twitterDown();
+    const old = { createdAt: '2026-12-19T18:30:00Z' };
+    getState.mockReturnValue({
+      lastRunAt: '2026-12-19T20:00:00Z', recentBriefs: [],
+      recentTweets: [{ ...EMPTY, tweets1: [item('Seen already', { id: 's', ...old })] }],
+    });
+    fetchNewsFeeds.mockResolvedValue([item('Seen already', { id: 's', ...old }), item('Floods kill 12 in Ecuador', { id: 'm', ...old })]);
+    await runBriefingPipeline();
+    expect(sentToGemini()).toEqual(['Floods kill 12 in Ecuador']);
   });
 
   it('applies the same id, URL, exact and near-duplicate rules against earlier tweets', async () => {

@@ -29,6 +29,8 @@ All notable changes to this project will be documented here.
 - Morning brief no longer loses overnight stories: the prompt's 2-hour rule is gone and the per-source limit is 100 (was 40)
 - Items are scored for importance first, so top stories are no longer skipped at random (3 Gemini calls at most)
 - Claims by governments, militaries and state media are attributed, and unproven allegations stay out of Urgent
+- News feeds that fail are retried twice, and each run looks back 8 hours past the last one for stories it has not seen
+- Briefs keep the actor and any "reportedly" from the source, and never credit an outlet the source does not name
 - The AI review also checks recent briefs, so a reworded story is not sent twice unless it has new facts
 - An urgent story written twice keeps its urgent slot, using the fuller copy
 - Stories resting on another outlet's report or unnamed officials name the outlet and keep the hedge

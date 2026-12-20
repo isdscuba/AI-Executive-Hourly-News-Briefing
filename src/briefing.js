@@ -206,24 +206,29 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
   const filterSince = isOpeningBrief ? midnightEtUtc : lastRunAt;
 
   // Step 1: Fetch the news feeds, plus tweets if Twitter is switched on
+  // The feeds look back past the last run to catch missed stories; the dedup
+  // below drops everything already seen.
+  const feedsSince = filterSince
+    ? new Date(new Date(filterSince).getTime() - config.newsFeeds.lookbackMs).toISOString()
+    : new Date(Date.now() - 7_200_000).toISOString();
   const [feedItems, stripped] = await Promise.all([
-    fetchNewsFeeds(filterSince || new Date(Date.now() - 7_200_000).toISOString()),
+    fetchNewsFeeds(feedsSince),
     config.twitter.enabled
       ? fetchStrippedTweets(fetchSince)
       : { tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] },
   ]);
 
-  // Step 2: Merge before filtering, so every filter and dedup rule applies to both
-  stripped.tweets1 = [...stripped.tweets1, ...feedItems];
-  if (Object.values(stripped).flat().length === 0) {
+  if (feedItems.length + Object.values(stripped).flat().length === 0) {
     log('No items from any source — skipping');
     await sendTelegram('⚠️ No brief this run: no news came back from any source. The next run will cover the gap.')
       .catch(e => log(`Health alert failed: ${e.message}`));
     return;
   }
 
-  // Step 3: Filter to new items only
+  // Step 3: Filter tweets to new ones only, then merge in the feed items
+  // (already cut off at feedsSince) so every dedup rule applies to both
   const timestampFiltered = filterNewTweets(stripped, filterSince);
+  timestampFiltered.tweets1 = [...timestampFiltered.tweets1, ...feedItems];
 
   // Step 4b: Tweet-level dedup — exact + near-duplicate, against stored history
   // (config.history.maxEntries runs back) and across this run's own 5 batches
@@ -232,6 +237,11 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
   const tsTotal = Object.values(timestampFiltered).reduce((a, b) => a + b.length, 0);
   const dedupedCount = tsTotal - newTotal;
   log(`New tweets since ${filterSince || 'beginning'}: ${tsTotal} (${dedupedCount} deduped against recent runs) → ${newTotal} unique`);
+
+  const late = filterSince
+    ? Object.values(newTweets).flat().filter(t => new Date(t.createdAt) <= new Date(filterSince)).length
+    : 0;
+  if (late > 0) log(`Picked up ${late} older items missed by earlier runs`);
 
   // Step 5: Guard — skip if nothing new
   if (newTotal === 0) {

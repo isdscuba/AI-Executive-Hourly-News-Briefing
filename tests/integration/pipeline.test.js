@@ -14,7 +14,7 @@ jest.mock('../../src/config', () => ({
     batches: [['acc1'], ['acc2'], ['acc3'], ['acc4'], ['acc5']],
     timeoutMs: 300_000,
   },
-  newsFeeds: { timeoutMs: 1000, maxPerSource: 40, sources: [{ type: 'rss', author: 'BBCNews', source: 'https://feeds.example/rss' }] },
+  newsFeeds: { timeoutMs: 1000, lookbackMs: 1000, maxPerSource: 40, sources: [{ type: 'rss', author: 'BBCNews', source: 'https://feeds.example/rss' }] },
   gemini: { apiKey: 'test-gemini-key', model: 'gemini-2.5-flash-lite' },
   telegram: { botToken: 'test-bot-token', chatId: '1304208404' },
   history: { maxEntries: 8 },
