@@ -6,6 +6,7 @@ const cron = require('node-cron');
 const config = require('./config');
 const { runBriefingPipeline } = require('./briefing');
 const { sendTelegram } = require('./telegram');
+const { runLocalBrief } = require('./localBrief');
 const { getState } = require('./state');
 
 // On the LOCAL drive so crash reasons survive an external drive unmount
@@ -92,6 +93,15 @@ cron.schedule('0 * * * *', async () => {
     console.error(`[${new Date().toISOString()}] Unhandled pipeline error:`, err);
   });
 }, { timezone: config.schedule.timezone });
+
+if (config.local.enabled) {
+  cron.schedule(config.local.cron, async () => {
+    log('Running NY / Long Island brief');
+    await runLocalBrief({ send: true }).catch(err => {
+      console.error(`[${new Date().toISOString()}] [local] Unhandled error:`, err);
+    });
+  }, { timezone: config.schedule.timezone });
+}
 
 /**
  * On startup: send a Telegram alert if the service restarted unexpectedly

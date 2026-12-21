@@ -76,11 +76,43 @@ function parseTelegram(html, author) {
   }));
 }
 
+/** Spectrum News NY1's JSON headline feed. */
+function parseNy1(json, author) {
+  return (json?.channel?.item || []).map(item => ({
+    text: joinText(toPlainText(item.title), toPlainText(item.description)),
+    createdAt: item.pubDate,
+    author,
+    id: `ny1:${item.link}`,
+    url: item.link || null,
+  }));
+}
+
+/**
+ * Google News search results, for sites with no feed of their own. The title
+ * ends in " - Publisher" and the description only repeats it, so keep the title.
+ */
+function parseGoogleNews(xml, author) {
+  return parseRss(xml, author).map((item, i) => {
+    const block = xml.split(/<item[\s>]/)[i + 1];
+    const title = toPlainText(block.match(/<title>([\s\S]*?)<\/title>/)?.[1]).replace(/ - [^-]+$/, '');
+    return { ...item, text: title };
+  });
+}
+
+/** Notify NYC sends every alert once per language; keep the English one. */
+function parseNotifyNyc(xml, author) {
+  const english = xml.split(/(?=<item[\s>])/).filter(part => part.includes('[English]')).join('');
+  return parseRss(english, author).map(item => ({ ...item, url: null }));
+}
+
 async function fetchSource({ type, author, source }) {
   const url = {
     bluesky: `${BLUESKY_API}?limit=100&filter=posts_no_replies&actor=${source}`,
     telegram: `https://t.me/s/${source}`,
     rss: source,
+    ny1: source,
+    notify: source,
+    googlenews: `https://news.google.com/rss/search?q=${encodeURIComponent(source)}&hl=en-US&gl=US&ceid=US:en`,
   }[type];
   const response = await fetch(url, {
     headers: { 'User-Agent': 'Mozilla/5.0' },
@@ -88,8 +120,10 @@ async function fetchSource({ type, author, source }) {
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   if (type === 'bluesky') return parseBluesky(await response.json(), author);
+  if (type === 'ny1') return parseNy1(await response.json(), author);
   const body = await response.text();
-  return type === 'rss' ? parseRss(body, author) : parseTelegram(body, author);
+  const parse = { rss: parseRss, telegram: parseTelegram, googlenews: parseGoogleNews, notify: parseNotifyNyc }[type];
+  return parse(body, author);
 }
 
 /**
@@ -97,14 +131,14 @@ async function fetchSource({ type, author, source }) {
  * sinceIso. Sources that fail are retried (usually a brief connection drop);
  * any still failing are logged and skipped.
  */
-async function fetchNewsFeeds(sinceIso) {
+async function fetchNewsFeeds(sinceIso, { sources = config.newsFeeds.sources, skipSections = SKIP_SECTIONS } = {}) {
   const since = new Date(sinceIso);
-  const { sources, maxPerSource, retryDelaysMs = [] } = config.newsFeeds;
+  const { maxPerSource, retryDelaysMs = [] } = config.newsFeeds;
 
   const load = async src => {
     try {
       const fresh = (await fetchSource(src))
-        .filter(item => item.text && new Date(item.createdAt) > since && !SKIP_SECTIONS.test(item.url || ''))
+        .filter(item => item.text && new Date(item.createdAt) > since && !skipSections?.test(item.url || ''))
         .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
       return { src, items: fresh.slice(0, maxPerSource) };
     } catch (err) {
@@ -128,4 +162,4 @@ async function fetchNewsFeeds(sinceIso) {
   return results.flatMap(r => r.items);
 }
 
-module.exports = { fetchNewsFeeds, parseRss, parseBluesky, parseTelegram, toPlainText };
+module.exports = { fetchNewsFeeds, parseNy1, parseGoogleNews, parseNotifyNyc, parseRss, parseBluesky, parseTelegram, toPlainText };

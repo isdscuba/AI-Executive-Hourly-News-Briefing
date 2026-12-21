@@ -63,6 +63,37 @@ const config = {
     ],
   },
 
+  // NYC / Long Island brief (src/localBrief.js): its own sources, state and schedule
+  local: {
+    enabled: process.env.LOCAL_BRIEF_ENABLED === 'true', // off until the trial is approved
+    cron: '15 7,19 * * *', // 7:15 AM and 7:15 PM, in schedule.timezone
+    title: 'NY / LONG ISLAND BRIEF',
+    windowHours: 13, // first run; later runs go back to the last run
+    lookbackHours: 3, // extra, for late items; ones already seen are dropped
+    memoryDays: 3, // how long seen items and sent stories are remembered
+    sources: [
+      ...['', '?paged=2', '?paged=3'].flatMap(page => [
+        { type: 'rss', author: 'NYPost', source: `https://nypost.com/metro/feed/${page}` },
+        { type: 'rss', author: 'NYPostSports', source: `https://nypost.com/sports/feed/${page}` },
+      ]),
+      { type: 'rss', author: 'LIPress', source: 'https://www.longislandpress.com/feed/' },
+      { type: 'rss', author: 'LIPress', source: 'https://www.longislandpress.com/feed/?paged=2' },
+      { type: 'rss', author: 'NBCNewYork', source: 'https://www.nbcnewyork.com/news/local/?rss=y' },
+      { type: 'rss', author: 'NBCNewYorkSports', source: 'https://www.nbcnewyork.com/news/sports/?rss=y' },
+      { type: 'rss', author: 'Gothamist', source: 'https://gothamist.com/feed' },
+      { type: 'ny1', author: 'NY1', source: 'https://ny1.com/services/contentfeed.nyc%7Call-boroughs%7Cnews.landing.json' },
+      // No public feeds of their own
+      { type: 'googlenews', author: 'Newsday', source: 'site:newsday.com when:1d' },
+      { type: 'googlenews', author: 'News12LI', source: 'site:longisland.news12.com when:1d' },
+      // NYC Emergency Management: Notify NYC alerts and its Bluesky account
+      { type: 'notify', author: 'NotifyNYC', source: 'https://feeds.everbridge.net/feeds/453003085617722/rss/rss.xml' },
+      { type: 'bluesky', author: 'NYCEM', source: 'nycemergencymgt.bsky.social' },
+      // Plainview
+      { type: 'rss', author: 'PlainviewPatch', source: 'https://patch.com/feeds/aol/new-york/plainview' },
+      { type: 'googlenews', author: 'PlainviewSearch', source: '("Plainview" "Long Island") OR "Plainview, NY" OR "Plainview-Old Bethpage" when:1d' },
+    ],
+  },
+
   gemini: {
     apiKey: process.env.GEMINI_API_KEY,
     model: process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite',

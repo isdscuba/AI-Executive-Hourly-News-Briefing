@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented here.
 
+## Unreleased
+
+- NYC / Long Island brief for 7:15 AM and 7:15 PM ET, with its own sources, rules and state. Off until `LOCAL_BRIEF_ENABLED=true`. Trial without sending: `node src/localBrief.js --hours=30`.
+
 ## [1.1.0] — 2026-04-22
 
 ### Changed
