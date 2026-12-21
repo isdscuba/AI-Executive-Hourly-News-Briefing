@@ -41,7 +41,7 @@ const RULES = `WHAT THE READER WANTS
 - "emergency": active emergencies and alerts in NYC or Long Island: severe weather, fires, water main breaks, outages, evacuations, major road or transit shutdowns, public health warnings.
 - "longisland": significant Nassau and Suffolk news: crime and public safety, government, taxes, transit, roads, development, business.
 - "nyc": significant New York City news: the same kinds, plus New York State government decisions that affect the city or Long Island.
-- "sports": ONLY the final result of a game already played by a New York area professional team (Yankees, Mets, Knicks, Nets, Liberty, Giants, Jets, Rangers, Islanders, Devils, Red Bulls, NYCFC, Gotham FC). A result says who won or lost. Complaints, reactions, records, injuries and "what we learned" pieces about a game are not results, but any article that states who won a game just played does count as that result, whatever else it discusses. Include every team's result.
+- "sports": ONLY the final result of a game already played by a New York area professional team (Yankees, Mets, Knicks, Nets, Liberty, Giants, Jets, Rangers, Islanders, Devils, Red Bulls, NYCFC, Gotham FC). A result says who won or lost. Complaints, reactions, records, injuries and "what we learned" pieces about a game are not results, but any article that states who won a game just played does count as that result, whatever else it discusses. Include every team's result. The Winnipeg Jets (hockey, e.g. against the Stars) are not a New York team.
 
 ALWAYS "drop"
 - Anything about schools, students, teachers, school boards, honor societies, school events or school sports, including crimes by or against them at school, unless it is about Plainview.
