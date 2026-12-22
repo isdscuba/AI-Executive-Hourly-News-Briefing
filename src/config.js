@@ -72,14 +72,11 @@ const config = {
     lookbackHours: 3, // extra, for late items; ones already seen are dropped
     memoryDays: 3, // how long seen items and sent stories are remembered
     sources: [
-      ...['', '?paged=2', '?paged=3'].flatMap(page => [
-        { type: 'rss', author: 'NYPost', source: `https://nypost.com/metro/feed/${page}` },
-        { type: 'rss', author: 'NYPostSports', source: `https://nypost.com/sports/feed/${page}` },
-      ]),
+      // Sports results come from a scoreboard (src/scores.js), not from these feeds
+      ...['', '?paged=2', '?paged=3'].map(page => ({ type: 'rss', author: 'NYPost', source: `https://nypost.com/metro/feed/${page}` })),
       { type: 'rss', author: 'LIPress', source: 'https://www.longislandpress.com/feed/' },
       { type: 'rss', author: 'LIPress', source: 'https://www.longislandpress.com/feed/?paged=2' },
       { type: 'rss', author: 'NBCNewYork', source: 'https://www.nbcnewyork.com/news/local/?rss=y' },
-      { type: 'rss', author: 'NBCNewYorkSports', source: 'https://www.nbcnewyork.com/news/sports/?rss=y' },
       { type: 'rss', author: 'Gothamist', source: 'https://gothamist.com/feed' },
       { type: 'ny1', author: 'NY1', source: 'https://ny1.com/services/contentfeed.nyc%7Call-boroughs%7Cnews.landing.json' },
       // No public feeds of their own

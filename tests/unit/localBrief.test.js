@@ -1,6 +1,7 @@
 'use strict';
 
 const { verifyStories, formatBrief, shortlist } = require('../../src/localBrief');
+const { parseScoreboard } = require('../../src/scores');
 const { parseNy1, parseGoogleNews, parseNotifyNyc } = require('../../src/newsFeeds');
 
 describe('local brief', () => {
@@ -24,9 +25,31 @@ describe('local brief', () => {
   test('shortlist keeps every Plainview item and drops minor ones elsewhere', () => {
     const rated = [
       { category: 'plainview', score: 1 }, { category: 'nyc', score: 2 },
-      { category: 'sports', score: 1 }, { category: 'drop', score: 5 },
+      { category: 'nyc', score: 3 }, { category: 'drop', score: 5 },
     ];
-    expect(shortlist(rated).map(i => i.category)).toEqual(['plainview', 'sports']);
+    expect(shortlist(rated).map(i => i.category)).toEqual(['plainview', 'nyc']);
+  });
+
+  test('trims news, not Plainview or scores, when the brief is too long', () => {
+    const long = section => Array.from({ length: 10 }, () => ({ section, text: 'x'.repeat(250) }));
+    const brief = formatBrief([...long('nyc'), ...long('longisland'), { section: 'plainview', text: 'A.' }, { section: 'sports', text: 'Score.' }]);
+    expect(brief.length).toBeLessThanOrEqual(3800);
+    expect(brief).toContain('• A.');
+    expect(brief.endsWith('• Score.')).toBe(true);
+  });
+
+  test('reports only finished NY games, with the winner first', () => {
+    const game = (id, home, homeScore, away, awayScore, completed, shortDetail = 'Final') => ({
+      id, date: '2026-12-20T18:00Z', status: { type: { completed, shortDetail } },
+      competitions: [{ competitors: [[home, homeScore], [away, awayScore]].map(([name, score], i) => ({
+        team: { displayName: name }, score, winner: Number(score) > Number(i ? homeScore : awayScore),
+      })) }],
+    });
+    expect(parseScoreboard({ events: [
+      game('1', 'New York Rangers', '3', 'New York Islanders', '4', true, 'Final/OT'),
+      game('2', 'New York Knicks', '0', 'Cleveland Cavaliers', '0', false),
+      game('3', 'Winnipeg Jets', '3', 'Dallas Stars', '5', true),
+    ] }).map(g => g.text)).toEqual(['New York Islanders beat New York Rangers 4-3 in overtime']);
   });
 
   test('parses NY1, Google News and English-only Notify NYC items', () => {

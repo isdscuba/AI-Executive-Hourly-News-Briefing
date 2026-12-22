@@ -17,6 +17,7 @@ const config = require('./config');
 const { fetchNewsFeeds } = require('./newsFeeds');
 const { dedupeTweetPool, contentWordSet } = require('./dedup');
 const { sendTelegram } = require('./telegram');
+const { fetchScores } = require('./scores');
 
 const DATA_DIR = process.env.EXEC_NEWS_DATA_DIR || path.join(__dirname, '..', 'data');
 const STATE_FILE = path.join(DATA_DIR, 'local-state.json');
@@ -28,7 +29,8 @@ const SECTIONS = {
   nyc: '🗽 NEW YORK CITY',
   sports: '🏆 NY SPORTS RESULTS',
 };
-const MAX_STORIES = { plainview: 10, emergency: 6, longisland: 10, nyc: 10, sports: 8 };
+const MAX_STORIES = { plainview: 10, emergency: 6, longisland: 10, nyc: 10, sports: 12 };
+const MAX_CHARS = 3800; // Telegram cuts a message off at about 4,000
 const BATCH = 150; // items per scoring call; longer lists get skipped over
 const PLAINVIEW_RE = /\bplainview\b/i;
 
@@ -41,11 +43,10 @@ const RULES = `WHAT THE READER WANTS
 - "emergency": active emergencies and alerts in NYC or Long Island: severe weather, fires, water main breaks, outages, evacuations, major road or transit shutdowns, public health warnings.
 - "longisland": significant Nassau and Suffolk news: crime and public safety, government, taxes, transit, roads, development, business.
 - "nyc": significant New York City news: the same kinds, plus New York State government decisions that affect the city or Long Island.
-- "sports": ONLY the final result of a game already played by a New York area professional team (Yankees, Mets, Knicks, Nets, Liberty, Giants, Jets, Rangers, Islanders, Devils, Red Bulls, NYCFC, Gotham FC). A result says who won or lost. Complaints, reactions, records, injuries and "what we learned" pieces about a game are not results, but any article that states who won a game just played does count as that result, whatever else it discusses. Include every team's result. The Winnipeg Jets (hockey, e.g. against the Stars) are not a New York team.
 
 ALWAYS "drop"
 - Anything about schools, students, teachers, school boards, honor societies, school events or school sports, including crimes by or against them at school, unless it is about Plainview.
-- All other sports: previews, injuries, trades, signings, rumours, columns, analysis, betting, college and high school teams, teams from elsewhere.
+- All sports, unless about Plainview. (Scores are added separately.)
 - National and international news with no specific New York City or Long Island impact, and local news from Westchester, Rockland, New Jersey or upstate.
 - Entertainment, celebrities, lifestyle, food, real estate listings, promotions, opinion, history features, routine missing-person notices, novelty or viral stories (adult websites, oddities).`;
 
@@ -76,7 +77,7 @@ async function classify(items) {
 
 ${RULES}
 
-Give EVERY item a category ("plainview", "emergency", "longisland", "nyc", "sports" or "drop") and a score: 5 = must know today, 3 = worth knowing, 1 = minor.
+Give EVERY item a category ("plainview", "emergency", "longisland", "nyc" or "drop") and a score: 5 = must know today, 3 = worth knowing, 1 = minor.
 Return JSON: {"items":[[number, category, score], ...]} with one entry for each of the ${batch.length} items.
 
 ITEMS:
@@ -94,9 +95,9 @@ ${batch.map(itemLine).join('\n')}`);
 /** The best items of each category, so a busy one cannot crowd out the rest. */
 function shortlist(rated) {
   return Object.keys(SECTIONS).flatMap(category => rated
-    .filter(item => item.category === category && (category === 'plainview' || item.score >= (category === 'sports' ? 1 : 3)))
+    .filter(item => item.category === category && (category === 'plainview' || item.score >= 3))
     .sort((a, b) => b.score - a.score || new Date(b.createdAt) - new Date(a.createdAt))
-    .slice(0, category === 'sports' ? 30 : 25));
+    .slice(0, 25));
 }
 
 /**
@@ -115,7 +116,7 @@ ${RULES}
 - Leave an item out only if the rules above drop it, it is minor and there are more events than room, or it is in ALREADY SENT with no real new development.
 - Each story is one sentence of 12 to 25 words, with the town or neighbourhood when the item gives it.
 - Every fact, name and number must be in the cited items. Keep "police say", "reportedly" and the like. Never work out a score or a day. Copy numbers exactly as the item writes them: never round or convert them.
-- Sports: the result of each game in one sentence, with the score only if an item gives it.
+- Never name the news outlet that reported it, and never add "according to reports". Do say who claims what ("police say").
 
 Return JSON: {"stories":[{"text":"...","items":[3,8]}]}
 
@@ -134,7 +135,8 @@ ${own.map(({ item, number }) => itemLine(item, number - 1)).join('\n')}`);
  * words, and no number the items do not give.
  */
 function verifyStories(stories, items) {
-  const digits = text => (String(text).replace(/(\d),(?=\d{3})/g, '$1').match(/\d+/g) || []);
+  // "$96K", "$96,000" and "96000" are the same number
+  const digits = text => (String(text).replace(/(\d),(?=\d{3})/g, '$1').replace(/(\d)[Kk]\b/g, '$1000').match(/\d+/g) || []);
   return stories.filter(story => {
     const cited = (story.items || []).map(n => items[n - 1]).filter(Boolean);
     const source = cited.map(item => item.text).join(' ');
@@ -143,7 +145,7 @@ function verifyStories(stories, items) {
     const reason = !SECTIONS[story.section] ? 'unknown section'
       : cited.length === 0 ? 'no source'
       : [...contentWordSet(story.text || '')].filter(w => sourceWords.has(w)).length < 2 ? 'not in its source'
-      : digits(story.text).some(d => !sourceDigits.has(d)) ? 'number not in its source'
+      : digits(String(story.text).replace(/News ?12( Long Island|LI)?/gi, '')).some(d => !sourceDigits.has(d)) ? 'number not in its source'
       : story.section !== 'plainview' && /\b(school|student|honor society)/i.test(story.text) ? 'school story'
       : null;
     if (reason) log(`Story dropped (${reason}): "${String(story.text).slice(0, 100)}"`);
@@ -152,13 +154,20 @@ function verifyStories(stories, items) {
 }
 
 function formatBrief(stories) {
-  return Object.entries(SECTIONS)
-    .map(([key, heading]) => {
-      const own = stories.filter(s => s.section === key).slice(0, MAX_STORIES[key]);
-      return own.length ? [heading, ...own.map(s => `• ${s.text.trim()}`)].join('\n') : null;
-    })
+  const bySection = Object.keys(SECTIONS).map(key => stories.filter(s => s.section === key).slice(0, MAX_STORIES[key]));
+  const render = () => Object.values(SECTIONS)
+    .map((heading, i) => (bySection[i].length ? [heading, ...bySection[i].map(s => `• ${s.text.trim()}`)].join('\n') : null))
     .filter(Boolean)
     .join('\n\n');
+  // Too long: trim the least important story of the longest news section, so
+  // Plainview and the scores at the end are never cut off
+  const trimmable = ['nyc', 'longisland', 'emergency'].map(key => bySection[Object.keys(SECTIONS).indexOf(key)]);
+  while (render().length > MAX_CHARS) {
+    const longest = trimmable.reduce((a, b) => (b.length > a.length ? b : a));
+    if (longest.length === 0) break;
+    longest.pop();
+  }
+  return render();
 }
 
 function readState() {
@@ -190,22 +199,28 @@ async function runLocalBrief({ send = false, hours } = {}) {
     ? new Date(new Date(lastRunAt).getTime() - config.local.lookbackHours * 3_600_000)
     : new Date(Date.now() - (hours || config.local.windowHours) * 3_600_000);
 
-  // Sports sections are wanted here, so nothing is skipped by URL
-  const fetched = await fetchNewsFeeds(since.toISOString(), { sources: config.local.sources, skipSections: null });
+  // Nothing is skipped by URL: Plainview school sports are wanted
+  const [fetched, games] = await Promise.all([
+    fetchNewsFeeds(since.toISOString(), { sources: config.local.sources, skipSections: null }),
+    // A few hours further back, for games that began before the last run ended
+    fetchScores(new Date(since.getTime() - 4 * 3_600_000)),
+  ]);
+  const reported = new Set(seen.map(entry => entry.id));
+  const scores = games.filter(game => !reported.has(game.id));
   // Notify NYC sends many missing-person alerts, which are not wanted
   const wanted = fetched.filter(item => !/missing (vulnerable )?(adult|child|person)/i.test(item.text));
   const { kept } = dedupeTweetPool(wanted, { against: seen });
   log(`${fetched.length} items since ${since.toISOString()} → ${kept.length} new`);
-  if (kept.length === 0) {
+  if (kept.length === 0 && scores.length === 0) {
     if (send && fetched.length === 0) await sendTelegram('⚠️ No NY brief this run: no news came back from any source.').catch(e => log(e.message));
     return { brief: '', rated: [] };
   }
 
-  const rated = await classify(kept);
+  const rated = kept.length ? await classify(kept) : [];
   const items = shortlist(rated);
   const stories = items.length ? verifyStories(await write(items, sent.map(s => s.text)), items) : [];
-  const brief = formatBrief(stories).slice(0, 3900);
-  log(`${items.length} shortlisted → ${stories.length} stories`);
+  const brief = formatBrief([...stories, ...scores.map(game => ({ section: 'sports', text: game.text }))]);
+  log(`${items.length} shortlisted → ${stories.length} stories, ${scores.length} scores`);
 
   if (send) {
     if (brief) {
@@ -217,7 +232,7 @@ async function runLocalBrief({ send = false, hours } = {}) {
     const recent = list => list.filter(entry => new Date(entry.at).getTime() > cutoff);
     writeState({
       lastRunAt: startedAt,
-      seen: recent([...kept.map(({ id, url, text }) => ({ id, url, text, at: startedAt })), ...seen]),
+      seen: recent([...[...kept, ...scores.map(({ id }) => ({ id }))].map(({ id, url, text }) => ({ id, url, text, at: startedAt })), ...seen]),
       sent: recent([...stories.map(s => ({ text: s.text, at: startedAt })), ...sent]),
     });
   }
