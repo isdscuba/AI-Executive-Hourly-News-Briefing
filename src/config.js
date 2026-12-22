@@ -65,7 +65,7 @@ const config = {
 
   // NYC / Long Island brief (src/localBrief.js): its own sources, state and schedule
   local: {
-    enabled: process.env.LOCAL_BRIEF_ENABLED === 'true', // off until the trial is approved
+    enabled: process.env.LOCAL_BRIEF_ENABLED === 'true', // on since 2026-12-21
     cron: '15 7,19 * * *', // 7:15 AM and 7:15 PM, in schedule.timezone
     title: 'NY / LONG ISLAND BRIEF',
     windowHours: 13, // first run; later runs go back to the last run

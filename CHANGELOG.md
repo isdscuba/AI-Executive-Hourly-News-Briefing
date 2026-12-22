@@ -4,7 +4,9 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
-- NYC / Long Island brief for 7:15 AM and 7:15 PM ET, with its own sources, rules and state; sports scores come from ESPN's scoreboard. Off until `LOCAL_BRIEF_ENABLED=true`. Trial without sending: `node src/localBrief.js --hours=30`.
+- NYC / Long Island brief for 7:15 AM and 7:15 PM ET, with its own sources, rules and state; sports scores come from ESPN's scoreboard. On since 2026-12-21 (`LOCAL_BRIEF_ENABLED=true`). Trial without sending: `node src/localBrief.js --hours=30`.
+- Telegram alerts for broken news feeds, for both briefs: when more than half of a brief's feeds still fail after retries, and when one feed has failed for more than 24 hours (and at least three runs). Each problem is reported once until it clears (`src/feedHealth.js`, state in `data/feed-health.json`).
+- Tests for the Plainview filter and for fetching NY scores.
 
 ## [1.1.0] — 2026-04-22
 

@@ -68,6 +68,17 @@ async function askJson(prompt) {
 
 const itemLine = (item, i) => `[${i + 1}] ${item.author} [${item.createdAt}]: ${item.text.slice(0, 300)}`;
 
+/**
+ * Anything naming Plainview stays in, whatever the model made of it, unless it
+ * is a Plainview in another state. Nothing that does not name it (or Old
+ * Bethpage) gets in.
+ */
+function applyPlainviewRule(item) {
+  if (PLAINVIEW_RE.test(item.text) && !/texas|\btx\b|minnesota|nebraska|arkansas/i.test(item.text)) return { ...item, category: 'plainview', score: 5 };
+  if (item.category === 'plainview' && !/old bethpage/i.test(item.text)) return { ...item, category: 'longisland' };
+  return item;
+}
+
 /** Gives every item a category and a 0-5 importance score. */
 async function classify(items) {
   const rated = [];
@@ -85,14 +96,7 @@ ${batch.map(itemLine).join('\n')}`);
     const byNumber = new Map((reply.items || []).map(([n, category, score]) => [Number(n), { category, score }]));
     batch.forEach((item, i) => rated.push({ ...item, ...(byNumber.get(i + 1) || { category: 'unrated', score: 0 }) }));
   }
-  // Anything naming Plainview stays in, whatever the model made of it, unless it
-  // judged it to be another Plainview
-  // and nothing that does not name it (or Old Bethpage) gets in
-  return rated.map(item => {
-    if (PLAINVIEW_RE.test(item.text) && !/texas|\btx\b|minnesota|nebraska|arkansas/i.test(item.text)) return { ...item, category: 'plainview', score: 5 };
-    if (item.category === 'plainview' && !/old bethpage/i.test(item.text)) return { ...item, category: 'longisland' };
-    return item;
-  });
+  return rated.map(applyPlainviewRule);
 }
 
 /** The best items of each category, so a busy one cannot crowd out the rest. */
@@ -224,7 +228,7 @@ async function runLocalBrief({ send = false, hours } = {}) {
 
   // Nothing is skipped by URL: Plainview school sports are wanted
   const [fetched, games] = await Promise.all([
-    fetchNewsFeeds(since.toISOString(), { sources: config.local.sources, skipSections: null }),
+    fetchNewsFeeds(since.toISOString(), { sources: config.local.sources, skipSections: null, brief: send ? config.local.title : undefined }),
     // A few hours further back, for games that began before the last run ended
     fetchScores(new Date(since.getTime() - 4 * 3_600_000)),
   ]);
@@ -264,7 +268,7 @@ async function runLocalBrief({ send = false, hours } = {}) {
   return { brief, rated };
 }
 
-module.exports = { runLocalBrief, coverPlainview, verifyStories, formatBrief, shortlist };
+module.exports = { runLocalBrief, applyPlainviewRule, coverPlainview, verifyStories, formatBrief, shortlist };
 
 if (require.main === module) {
   const send = process.argv.includes('--send');

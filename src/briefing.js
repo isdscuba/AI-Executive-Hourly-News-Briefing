@@ -226,7 +226,7 @@ async function runBriefingPipeline({ isOpeningBrief = false } = {}) {
     ? new Date(new Date(filterSince).getTime() - config.newsFeeds.lookbackMs).toISOString()
     : new Date(Date.now() - 7_200_000).toISOString();
   const [feedItems, stripped] = await Promise.all([
-    fetchNewsFeeds(feedsSince),
+    fetchNewsFeeds(feedsSince, { brief: 'INTEL BRIEF' }),
     config.twitter.enabled
       ? fetchStrippedTweets(fetchSince)
       : { tweets1: [], tweets2: [], tweets3: [], tweets4: [], tweets5: [] },

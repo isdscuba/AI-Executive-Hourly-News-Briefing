@@ -1,6 +1,6 @@
 'use strict';
 
-const { coverPlainview, verifyStories, formatBrief, shortlist } = require('../../src/localBrief');
+const { applyPlainviewRule, coverPlainview, verifyStories, formatBrief, shortlist } = require('../../src/localBrief');
 const { parseScoreboard } = require('../../src/scores');
 const { parseNy1, parseGoogleNews, parseNotifyNyc } = require('../../src/newsFeeds');
 
@@ -22,6 +22,15 @@ describe('local brief', () => {
     const pool = [item('Plainview library opens new wing. It cost millions.'), item('Plainview library opens new wing')];
     expect(coverPlainview([], pool).map(s => s.text)).toEqual(['Plainview library opens new wing.']);
     expect(coverPlainview([], pool, ['Plainview library opens new wing.'])).toEqual([]);
+  });
+
+  test('the Plainview section takes only stories naming Plainview, NY or Old Bethpage', () => {
+    const category = (text, given) => applyPlainviewRule({ text, category: given, score: 1 }).category;
+    expect(category('Plainview library opens new wing', 'drop')).toBe('plainview');
+    expect(category('Plainview, Texas elects a mayor', 'drop')).toBe('drop');
+    expect(category('Old Bethpage plant burns', 'plainview')).toBe('plainview');
+    expect(category('Syosset store robbed', 'plainview')).toBe('longisland');
+    expect(category('Subway fare rises', 'nyc')).toBe('nyc');
   });
 
   test('puts Plainview first', () => {

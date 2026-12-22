@@ -382,7 +382,7 @@ describe('runBriefingPipeline — news feeds', () => {
     getState.mockReturnValue({ lastRunAt, recentBriefs: [], recentTweets: [] });
     await runBriefingPipeline();
     const since = new Date(new Date(lastRunAt) - config.newsFeeds.lookbackMs).toISOString();
-    expect(fetchNewsFeeds).toHaveBeenCalledWith(since);
+    expect(fetchNewsFeeds).toHaveBeenCalledWith(since, { brief: 'INTEL BRIEF' });
   });
 
   it('picks up feed stories an earlier run missed, but not ones it saw', async () => {

@@ -1,6 +1,7 @@
 'use strict';
 
 const config = require('./config');
+const { checkFeedHealth } = require('./feedHealth');
 
 /**
  * The primary news sources: Bluesky, RSS and public Telegram channels, all free.
@@ -129,9 +130,10 @@ async function fetchSource({ type, author, source }) {
 /**
  * Fetches every news source in parallel and returns items newer than
  * sinceIso. Sources that fail are retried (usually a brief connection drop);
- * any still failing are logged and skipped.
+ * any still failing are logged and skipped. With `brief` (the brief's name),
+ * lasting or widespread failures are also reported on Telegram.
  */
-async function fetchNewsFeeds(sinceIso, { sources = config.newsFeeds.sources, skipSections = SKIP_SECTIONS } = {}) {
+async function fetchNewsFeeds(sinceIso, { sources = config.newsFeeds.sources, skipSections = SKIP_SECTIONS, brief } = {}) {
   const since = new Date(sinceIso);
   const { maxPerSource, retryDelaysMs = [] } = config.newsFeeds;
 
@@ -159,6 +161,7 @@ async function fetchNewsFeeds(sinceIso, { sources = config.newsFeeds.sources, sk
   }
 
   console.log(`[${new Date().toISOString()}] News feeds: ${results.map(r => `${r.src.author} ${r.items.length}`).join(' | ')}`);
+  if (brief) await checkFeedHealth(brief, results);
   return results.flatMap(r => r.items);
 }
 
