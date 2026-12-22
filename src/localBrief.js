@@ -153,6 +153,26 @@ function verifyStories(stories, items) {
   });
 }
 
+/**
+ * The model has left a Plainview item out before, so add the headline of any
+ * the brief does not cover. Skips one that only repeats a story already there.
+ */
+function coverPlainview(stories, items, sentStories = []) {
+  const overlaps = (a, b) => {
+    const [x, y] = [contentWordSet(a), contentWordSet(b)];
+    return [...x].filter(w => y.has(w)).length >= 0.6 * Math.min(x.size, y.size);
+  };
+  const cited = new Set(stories.flatMap(s => s.items || []));
+  const all = [...stories];
+  items.forEach((item, i) => {
+    if (item.category !== 'plainview' || cited.has(i + 1)) return;
+    const headline = item.text.split(/(?<=[a-z0-9][.!?]) /)[0].slice(0, 200);
+    const covered = [...sentStories, ...all.filter(s => s.section === 'plainview').map(s => s.text)];
+    if (!covered.some(text => overlaps(headline, text))) all.push({ section: 'plainview', text: headline, items: [i + 1] });
+  });
+  return all;
+}
+
 function formatBrief(stories) {
   const bySection = Object.keys(SECTIONS).map(key => stories.filter(s => s.section === key).slice(0, MAX_STORIES[key]));
   const render = () => Object.values(SECTIONS)
@@ -218,7 +238,9 @@ async function runLocalBrief({ send = false, hours } = {}) {
 
   const rated = kept.length ? await classify(kept) : [];
   const items = shortlist(rated);
-  const stories = items.length ? verifyStories(await write(items, sent.map(s => s.text)), items) : [];
+  const sentStories = sent.map(s => s.text);
+  const written = items.length ? verifyStories(await write(items, sentStories), items) : [];
+  const stories = coverPlainview(written, items, sentStories);
   const brief = formatBrief([...stories, ...scores.map(game => ({ section: 'sports', text: game.text }))]);
   log(`${items.length} shortlisted → ${stories.length} stories, ${scores.length} scores`);
 
@@ -239,7 +261,7 @@ async function runLocalBrief({ send = false, hours } = {}) {
   return { brief, rated };
 }
 
-module.exports = { runLocalBrief, verifyStories, formatBrief, shortlist };
+module.exports = { runLocalBrief, coverPlainview, verifyStories, formatBrief, shortlist };
 
 if (require.main === module) {
   const send = process.argv.includes('--send');

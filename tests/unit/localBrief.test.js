@@ -1,6 +1,6 @@
 'use strict';
 
-const { verifyStories, formatBrief, shortlist } = require('../../src/localBrief');
+const { coverPlainview, verifyStories, formatBrief, shortlist } = require('../../src/localBrief');
 const { parseScoreboard } = require('../../src/scores');
 const { parseNy1, parseGoogleNews, parseNotifyNyc } = require('../../src/newsFeeds');
 
@@ -15,6 +15,13 @@ describe('local brief', () => {
       { section: 'nyc', text: 'Fire destroys cement plant.', items: [9] },
     ];
     expect(verifyStories(stories, items)).toEqual([stories[0]]);
+  });
+
+  test('adds a Plainview headline the model left out, but only once', () => {
+    const item = text => ({ category: 'plainview', text });
+    const pool = [item('Plainview library opens new wing. It cost millions.'), item('Plainview library opens new wing')];
+    expect(coverPlainview([], pool).map(s => s.text)).toEqual(['Plainview library opens new wing.']);
+    expect(coverPlainview([], pool, ['Plainview library opens new wing.'])).toEqual([]);
   });
 
   test('puts Plainview first', () => {
