@@ -87,9 +87,12 @@ ${batch.map(itemLine).join('\n')}`);
   }
   // Anything naming Plainview stays in, whatever the model made of it, unless it
   // judged it to be another Plainview
-  return rated.map(item => (PLAINVIEW_RE.test(item.text) && !/texas|\btx\b|minnesota|nebraska|arkansas/i.test(item.text)
-    ? { ...item, category: 'plainview', score: 5 }
-    : item));
+  // and nothing that does not name it (or Old Bethpage) gets in
+  return rated.map(item => {
+    if (PLAINVIEW_RE.test(item.text) && !/texas|\btx\b|minnesota|nebraska|arkansas/i.test(item.text)) return { ...item, category: 'plainview', score: 5 };
+    if (item.category === 'plainview' && !/old bethpage/i.test(item.text)) return { ...item, category: 'longisland' };
+    return item;
+  });
 }
 
 /** The best items of each category, so a busy one cannot crowd out the rest. */
